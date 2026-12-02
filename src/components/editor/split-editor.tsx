@@ -14,7 +14,7 @@ import {
 } from "@/lib/markdown-insert"
 
 export function SplitEditor() {
-  const { content, setContent, splitViewMode, tabSize, contentType, shouldResetScroll, setShouldResetScroll, activeFileId, saveScrollPosition, getScrollPosition } = useEditorStore()
+  const { content, setContent, splitViewMode, tabSize, contentType, contentMargin, shouldResetScroll, setShouldResetScroll, activeFileId, saveScrollPosition, getScrollPosition } = useEditorStore()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
   const isSyncingScrollRef = useRef(false) // 标记是否正在执行滚动同步，防止循环触发
@@ -726,8 +726,14 @@ export function SplitEditor() {
               onScroll={contentType === "markdown" ? handlePreviewScroll : undefined}
               data-editor-scroll-container
               data-markdown-preview
-              className="flex-1 overflow-y-auto p-6 bg-background"
-              style={{ overflowAnchor: "none" }}
+              className={cn(
+                "flex-1 overflow-y-auto bg-background",
+                splitViewMode === "render" ? "py-6" : "p-6",
+              )}
+              style={{
+                overflowAnchor: "none",
+                ...(splitViewMode === "render" ? { paddingInline: `${contentMargin}%` } : null),
+              }}
             >
               {contentType === "pdf" ? (
                 <div

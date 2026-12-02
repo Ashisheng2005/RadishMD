@@ -18,6 +18,8 @@ Both modes edit with a native `<textarea>`. `@codemirror/*` is installed and unu
 - `editMode === "split"` and every PDF render `SplitEditor` (`editor-area.tsx`). PDF is an `<embed>`, not `pdf-renderer.tsx` (that file is unused). Scroll sync returns early when `contentType === "pdf"`.
 - `index.css` sets `user-select: none` on `*`. Split preview text is selectable only because the scroll container has `data-markdown-preview`, and the exception includes `[data-markdown-preview] *`. A class on the container does not override the universal rule on its children. WYSIWYG rendered blocks stay non-selectable; a click enters the textarea.
 - WYSIWYG is `parseMarkdownToBlocks()` → `Block`: view mode is `dangerouslySetInnerHTML`, edit mode is a textarea. No `contentEditable`.
+- WYSIWYG content and the render-only preview (`splitViewMode === "render"`) take horizontal padding from `contentMargin` (percent of the pane, default 10, range 0–35). WYSIWYG uses `max(contentMargin%, 0.625rem)` so the block highlight (`-mx-2` plus a 2px ring) cannot open a horizontal scrollbar. Do not put a fixed `max-w-*` or `px-*` back on those two surfaces. Split preview padding stays `p-6`.
+- A heading's level is `block.type`; `block.content` is the body without hashes. Edit mode shows `headingMarker()` plus that body in body font, caret after the marker. Store only the body while the line still starts with that marker. Writing the textarea value into `content` doubles the hashes on save. Marker edits stay local until blur: commit with `parseMarkdownToBlocks(textarea.value)` (`replaceBlockSource`), not `blocksToMarkdown` (that puts the old marker back). Wrap and insert must use `headingBodyRange`. If the marker no longer matches, parse the source line instead of `updateBlock`.
 - Toolbar buttons `preventDefault` on left `mousedown` so the textarea keeps its selection. WYSIWYG also exposes formatting as `window.__formatShortcut`.
 - React StrictMode double-mounts in dev. Listeners, the file watcher, and the markdown worker need cleanup.
 
@@ -61,12 +63,12 @@ PDF does not use `write_file_atomic`. Windows: `ICoreWebView2_7::PrintToPdf`. ma
 
 Canonical files sit next to the executable, not in the OS app-data dir:
 
-- `{exe_dir}/data/settings.json` — `version`, `theme`, `tabSize`, `pasteClipboardUrlOnLink`
+- `{exe_dir}/data/settings.json` — `version`, `theme`, `tabSize`, `pasteClipboardUrlOnLink`, `contentMargin`
 - `{exe_dir}/data/session.json` — open roots, active path, expanded folders, scroll percents, sidebar/outline, `editMode`, `splitViewMode`, optional `openFilePaths`
 
 `tauri dev` writes them under `src-tauri/target/debug/data/`. A missing software-dir file is copied once from the legacy app-data path. Saves go through `load_*` / `save_*` commands (atomic, queued). Do not write these files from the frontend.
 
-`localStorage` keys `radishmd.theme`, `radishmd.tabSize`, and `radishmd.pasteClipboardUrlOnLink` are a first-paint cache only. `index.html` reads the theme key before React and still accepts an old Zustand `{state:{theme}}` blob. The settings file wins on hydrate. A missing `pasteClipboardUrlOnLink` means false.
+`localStorage` keys `radishmd.theme`, `radishmd.tabSize`, `radishmd.pasteClipboardUrlOnLink`, and `radishmd.contentMargin` are a first-paint cache only. `index.html` reads the theme key before React and still accepts an old Zustand `{state:{theme}}` blob. The settings file wins on hydrate. A missing `pasteClipboardUrlOnLink` means false. A missing `contentMargin` means 10.
 
 `src/components/editor/index.tsx` applies settings before restoring the session, and sets `settingsHydratedRef` first so that hydrate is not saved as a user edit. A new setting must be added to `AppSettings`, serialize/parse, the store, `currentSettings()`, and that subscription. Do not put theme or tab size in the session snapshot — `sessionFieldsChanged` ignores them. Session does not store document text.
 

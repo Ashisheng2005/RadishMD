@@ -1,8 +1,9 @@
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { Slider } from "@/components/ui/slider"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { type AppTabSize, type AppTheme } from "@/lib/app-settings"
+import { CONTENT_MARGIN_MAX, CONTENT_MARGIN_MIN, type AppTabSize, type AppTheme } from "@/lib/app-settings"
 import { useEditorStore } from "@/lib/editor-store"
 import { cn } from "@/lib/utils"
 
@@ -44,8 +45,10 @@ function ThemePreview({ mode }: { mode: AppTheme }) {
 export function AppearanceSettings() {
   const theme = useEditorStore((state) => state.theme)
   const tabSize = useEditorStore((state) => state.tabSize)
+  const contentMargin = useEditorStore((state) => state.contentMargin)
   const setTheme = useEditorStore((state) => state.setTheme)
   const setTabSize = useEditorStore((state) => state.setTabSize)
+  const setContentMargin = useEditorStore((state) => state.setContentMargin)
 
   return (
     <FieldGroup className="max-w-lg gap-4">
@@ -79,6 +82,28 @@ export function AppearanceSettings() {
             </Label>
           ))}
         </RadioGroup>
+      </Field>
+
+      <Field className="gap-2">
+        <div className="flex items-center justify-between gap-3">
+          <FieldLabel htmlFor="content-margin">边距</FieldLabel>
+          <span className="text-xs tabular-nums text-muted-foreground">{contentMargin}%</span>
+        </div>
+        <Slider
+          id="content-margin"
+          min={CONTENT_MARGIN_MIN}
+          max={CONTENT_MARGIN_MAX}
+          step={1}
+          value={[contentMargin]}
+          onValueChange={(value) => {
+            const next = value[0]
+            if (next !== undefined) setContentMargin(next)
+          }}
+          aria-label="边距"
+        />
+        <FieldDescription className="text-xs">
+          WYSIWYG 和渲染独显的左右留白，按页面宽度计算。
+        </FieldDescription>
       </Field>
 
       <Field className="gap-2">

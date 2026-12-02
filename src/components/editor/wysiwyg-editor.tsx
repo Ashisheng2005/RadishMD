@@ -28,7 +28,7 @@ function updateSourceLines(blocks: BlockType[]) {
 }
 
 export function WysiwygEditor() {
-  const { content, setContent, editMode, activeFileId, findNodeById } = useEditorStore()
+  const { content, setContent, editMode, activeFileId, findNodeById, contentMargin } = useEditorStore()
   const [blocks, setBlocks] = useState<BlockType[]>(() => parseMarkdownToBlocks(content))
   const [activeBlockId, setActiveBlockIdState] = useState<string | null>(null)
   const activeBlockIdRef = useRef<string | null>(null)
@@ -595,7 +595,8 @@ export function WysiwygEditor() {
         }}
         onClickCapture={handleRenderedContentClick}
       >
-        <div key={activeFileId} className="max-w-3xl mx-auto px-8 py-12 space-y-2">
+        {/* shortcut: inset never goes under 0.625rem, drop the floor if block highlight stops using -mx-2 */}
+        <div key={activeFileId} className="w-full py-12 space-y-2" style={{ paddingInline: `max(${contentMargin}%, 0.625rem)` }}>
           {blocks.map((block) => (
             <div
               key={block.id}

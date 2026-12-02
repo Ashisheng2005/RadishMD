@@ -190,6 +190,7 @@ export function Editor() {
       theme: state.theme,
       tabSize: state.tabSize,
       pasteClipboardUrlOnLink: state.pasteClipboardUrlOnLink,
+      contentMargin: state.contentMargin,
     }
   }
 
@@ -539,6 +540,7 @@ export function Editor() {
             theme: settings.theme,
             tabSize: settings.tabSize,
             pasteClipboardUrlOnLink: settings.pasteClipboardUrlOnLink,
+            contentMargin: settings.contentMargin,
           })
         }
         if (settingsMissing || settingsTouchedRef.current) {
@@ -658,7 +660,8 @@ export function Editor() {
       if (
         state.theme !== previous.theme ||
         state.tabSize !== previous.tabSize ||
-        state.pasteClipboardUrlOnLink !== previous.pasteClipboardUrlOnLink
+        state.pasteClipboardUrlOnLink !== previous.pasteClipboardUrlOnLink ||
+        state.contentMargin !== previous.contentMargin
       ) {
         if (!settingsHydratedRef.current) {
           settingsTouchedRef.current = true

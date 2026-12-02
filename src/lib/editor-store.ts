@@ -2,7 +2,7 @@ import { create } from "zustand"
 import { invoke, convertFileSrc } from "@tauri-apps/api/core"
 import { save } from "@tauri-apps/plugin-dialog"
 import { toast } from "sonner"
-import { readSettingsCache, type AppTabSize, type AppTheme } from "./app-settings"
+import { normalizeContentMargin, readSettingsCache, type AppTabSize, type AppTheme } from "./app-settings"
 import { invalidateDirectoryCache } from "./directory-cache"
 
 export interface FileNode {
@@ -74,6 +74,7 @@ interface EditorState {
   contentType: "markdown" | "pdf"
   tabSize: AppTabSize
   pasteClipboardUrlOnLink: boolean
+  contentMargin: number
   wordCount: number
   charCount: number
   creatingType: "file" | "folder" | null
@@ -105,6 +106,7 @@ interface EditorState {
   cycleTabSize: () => void
   setTabSize: (tabSize: AppTabSize) => void
   setPasteClipboardUrlOnLink: (enabled: boolean) => void
+  setContentMargin: (margin: number) => void
   toggleFolder: (id: string) => void
   updateCounts: (content: string) => void
   addFiles: (files: FileNode[]) => void
@@ -527,6 +529,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   contentType: "markdown",
   tabSize: initialSettings.tabSize,
   pasteClipboardUrlOnLink: initialSettings.pasteClipboardUrlOnLink,
+  contentMargin: initialSettings.contentMargin,
   wordCount: 0,
   charCount: 0,
   creatingType: null,
@@ -850,6 +853,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     })),
   setTabSize: (tabSize: AppTabSize) => set({ tabSize }),
   setPasteClipboardUrlOnLink: (enabled: boolean) => set({ pasteClipboardUrlOnLink: enabled }),
+  setContentMargin: (margin: number) => set({ contentMargin: normalizeContentMargin(margin) }),
 
   toggleFolder: (id: string) => {
     const toggleInNodes = (nodes: FileNode[]): FileNode[] => {

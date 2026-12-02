@@ -76,7 +76,7 @@ export function SettingsDialog({
             <div className="space-y-4 p-5">
               {section === "appearance" && (
                 <>
-                  <SectionHeading title="外观" description="主题和编辑器缩进。" />
+                  <SectionHeading title="外观" description="主题、边距和缩进。" />
                   <AppearanceSettings />
                 </>
               )}

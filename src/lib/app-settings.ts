@@ -4,16 +4,29 @@ import { isTauriRuntime } from "./runtime"
 export type AppTheme = "light" | "dark" | "system"
 export type AppTabSize = 4 | 6 | 8
 
+export const CONTENT_MARGIN_MIN = 0
+export const CONTENT_MARGIN_MAX = 35
+export const CONTENT_MARGIN_DEFAULT = 10
+
 export interface AppSettings {
   version: 1
   theme: AppTheme
   tabSize: AppTabSize
   pasteClipboardUrlOnLink: boolean
+  contentMargin: number
 }
 
 const THEME_CACHE_KEY = "radishmd.theme"
 const TAB_SIZE_CACHE_KEY = "radishmd.tabSize"
 const PASTE_CLIPBOARD_URL_KEY = "radishmd.pasteClipboardUrlOnLink"
+const CONTENT_MARGIN_KEY = "radishmd.contentMargin"
+
+export function normalizeContentMargin(value: unknown) {
+  if (value == null || value === "") return CONTENT_MARGIN_DEFAULT
+  const parsed = typeof value === "number" ? value : Number(value)
+  if (!Number.isFinite(parsed)) return CONTENT_MARGIN_DEFAULT
+  return Math.min(CONTENT_MARGIN_MAX, Math.max(CONTENT_MARGIN_MIN, Math.round(parsed)))
+}
 
 export function defaultAppSettings(): AppSettings {
   return {
@@ -21,6 +34,7 @@ export function defaultAppSettings(): AppSettings {
     theme: "system",
     tabSize: 4,
     pasteClipboardUrlOnLink: false,
+    contentMargin: CONTENT_MARGIN_DEFAULT,
   }
 }
 
@@ -38,6 +52,7 @@ export function serializeAppSettings(settings: AppSettings) {
     theme: settings.theme,
     tabSize: settings.tabSize,
     pasteClipboardUrlOnLink: settings.pasteClipboardUrlOnLink,
+    contentMargin: settings.contentMargin,
   })
 }
 
@@ -71,6 +86,7 @@ export function readSettingsCache(): AppSettings {
     theme,
     tabSize,
     pasteClipboardUrlOnLink: window.localStorage.getItem(PASTE_CLIPBOARD_URL_KEY) === "true",
+    contentMargin: normalizeContentMargin(window.localStorage.getItem(CONTENT_MARGIN_KEY)),
   }
 }
 
@@ -82,6 +98,7 @@ export function writeSettingsCache(settings: AppSettings) {
   window.localStorage.setItem(THEME_CACHE_KEY, settings.theme)
   window.localStorage.setItem(TAB_SIZE_CACHE_KEY, String(settings.tabSize))
   window.localStorage.setItem(PASTE_CLIPBOARD_URL_KEY, settings.pasteClipboardUrlOnLink ? "true" : "false")
+  window.localStorage.setItem(CONTENT_MARGIN_KEY, String(settings.contentMargin))
 }
 
 function parseAppSettings(raw: string): AppSettings | null {
@@ -96,6 +113,7 @@ function parseAppSettings(raw: string): AppSettings | null {
       theme: isAppTheme(parsed.theme) ? parsed.theme : "system",
       tabSize: isAppTabSize(parsed.tabSize) ? parsed.tabSize : 4,
       pasteClipboardUrlOnLink: parsed.pasteClipboardUrlOnLink === true,
+      contentMargin: normalizeContentMargin(parsed.contentMargin),
     }
   } catch {
     return null
