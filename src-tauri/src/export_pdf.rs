@@ -224,29 +224,26 @@ fn start_print(
     use objc2_foundation::NSData;
     use objc2_web_kit::{WKPDFConfiguration, WKWebView};
 
-    let started = (|| {
-        let mtm = MainThreadMarker::new().ok_or("PDF 生成不在主线程")?;
-        unsafe {
-            let view: &WKWebView = &*webview.inner().cast();
-            let config = WKPDFConfiguration::new(mtm);
-            let block = RcBlock::new(move |data: *mut NSData, error: *mut objc2_foundation::NSError| {
-                if !error.is_null() {
-                    let _ = tx.send(Err("PDF 生成失败".to_string()));
-                    return;
-                }
-                if data.is_null() {
-                    let _ = tx.send(Err("PDF 为空".to_string()));
-                    return;
-                }
-                let data = &*data;
-                let _ = tx.send(std::fs::write(&path, data.to_vec()).map_err(|error| error.to_string()));
-            });
-            view.createPDFWithConfiguration_completionHandler(Some(&config), &block);
-        }
-        Ok(())
-    })();
-    if let Err(error) = started {
-        let _ = tx.send(Err(error));
+    let Some(mtm) = MainThreadMarker::new() else {
+        let _ = tx.send(Err("PDF 生成不在主线程".to_string()));
+        return;
+    };
+    unsafe {
+        let view: &WKWebView = &*webview.inner().cast();
+        let config = WKPDFConfiguration::new(mtm);
+        let block = RcBlock::new(move |data: *mut NSData, error: *mut objc2_foundation::NSError| {
+            if !error.is_null() {
+                let _ = tx.send(Err("PDF 生成失败".to_string()));
+                return;
+            }
+            if data.is_null() {
+                let _ = tx.send(Err("PDF 为空".to_string()));
+                return;
+            }
+            let data = &*data;
+            let _ = tx.send(std::fs::write(&path, data.to_vec()).map_err(|error| error.to_string()));
+        });
+        view.createPDFWithConfiguration_completionHandler(Some(&config), &block);
     }
 }
 
