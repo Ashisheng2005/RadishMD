@@ -239,8 +239,7 @@ fn start_print(
                     return;
                 }
                 let data = &*data;
-                let bytes = std::slice::from_raw_parts(data.bytes() as *const u8, data.length());
-                let _ = tx.send(std::fs::write(&path, bytes).map_err(|error| error.to_string()));
+                let _ = tx.send(std::fs::write(&path, data.to_vec()).map_err(|error| error.to_string()));
             });
             view.createPDFWithConfiguration_completionHandler(Some(&config), &block);
         }
@@ -257,7 +256,6 @@ fn start_print(
     path: String,
     tx: mpsc::Sender<Result<(), String>>,
 ) {
-    use gtk::prelude::*;
     use webkit2gtk::PrintOperationExt;
 
     let Some(printer) = file_printer_name() else {
@@ -300,25 +298,57 @@ fn start_print(
 }
 
 #[cfg(target_os = "linux")]
-fn file_printer_name() -> Option<String> {
-    let found = std::cell::RefCell::new(None);
-    gtk::enumerate_printers(
-        |printer| {
-            if !printer.accepts_pdf() || !printer.is_virtual() {
-                return false;
-            }
-            let name = printer.name().map(|value| value.to_string()).unwrap_or_default();
-            let lower = name.to_lowercase();
-            let preferred = lower.contains("file") || lower.contains("pdf") || lower.contains("文件");
-            let replace = found.borrow().is_none() || preferred;
-            if replace {
-                *found.borrow_mut() = Some(name);
-            }
-            false
-        },
-        true,
+#[link(name = "gtk-3")]
+extern "C" {
+    // gtk 0.18 does not wrap printer enumeration.
+    fn gtk_enumerate_printers(
+        func: unsafe extern "C" fn(*mut std::os::raw::c_void, *mut std::os::raw::c_void) -> std::os::raw::c_int,
+        data: *mut std::os::raw::c_void,
+        destroy: unsafe extern "C" fn(*mut std::os::raw::c_void),
+        wait: std::os::raw::c_int,
     );
-    found.into_inner()
+    fn gtk_printer_accepts_pdf(printer: *mut std::os::raw::c_void) -> std::os::raw::c_int;
+    fn gtk_printer_is_virtual(printer: *mut std::os::raw::c_void) -> std::os::raw::c_int;
+    fn gtk_printer_get_name(printer: *mut std::os::raw::c_void) -> *const std::os::raw::c_char;
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn visit_file_printer(
+    printer: *mut std::os::raw::c_void,
+    data: *mut std::os::raw::c_void,
+) -> std::os::raw::c_int {
+    if gtk_printer_accepts_pdf(printer) == 0 || gtk_printer_is_virtual(printer) == 0 {
+        return 0;
+    }
+    let name_ptr = gtk_printer_get_name(printer);
+    if name_ptr.is_null() {
+        return 0;
+    }
+    let name = std::ffi::CStr::from_ptr(name_ptr).to_string_lossy().into_owned();
+    let lower = name.to_lowercase();
+    let preferred = lower.contains("file") || lower.contains("pdf") || lower.contains("文件");
+    let found = &mut *(data as *mut Option<String>);
+    if found.is_none() || preferred {
+        *found = Some(name);
+    }
+    0
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn keep_printer_enum_data(_: *mut std::os::raw::c_void) {}
+
+#[cfg(target_os = "linux")]
+fn file_printer_name() -> Option<String> {
+    let mut found = None;
+    unsafe {
+        gtk_enumerate_printers(
+            visit_file_printer,
+            &mut found as *mut Option<String> as *mut std::os::raw::c_void,
+            keep_printer_enum_data,
+            1,
+        );
+    }
+    found
 }
 
 #[cfg(target_os = "linux")]
@@ -340,8 +370,12 @@ fn file_uri(path: &str) -> String {
 
 #[cfg(target_os = "linux")]
 fn keep_print_operation(operation: webkit2gtk::PrintOperation) {
-    static PRINT_OPERATION: Mutex<Option<webkit2gtk::PrintOperation>> = Mutex::new(None);
-    *PRINT_OPERATION.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(operation);
+    // PrintOperation is not Sync, and this always runs on the GTK thread.
+    thread_local! {
+        static PRINT_OPERATION: std::cell::RefCell<Option<webkit2gtk::PrintOperation>> =
+            std::cell::RefCell::new(None);
+    }
+    PRINT_OPERATION.with(|slot| *slot.borrow_mut() = Some(operation));
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

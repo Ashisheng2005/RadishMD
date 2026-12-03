@@ -3109,6 +3109,7 @@ dependencies = [
  "block2",
  "gtk",
  "notify",
+ "objc2",
  "objc2-foundation",
  "objc2-web-kit",
  "reqwest 0.12.28",
