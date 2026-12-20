@@ -55,8 +55,8 @@ function resolveImagePathsInHtml(chunks: MarkdownRenderChunk[], baseFilePath: st
 
 // Renders math placeholders in HTML chunks - called only in main thread
 export function renderMathInHtml(html: string): string {
-  // Render inline math placeholders %%MATH_INLINE:encoded%%
-  html = html.replace(/%%MATH_INLINE:([^%]+)%%/g, (_match, encoded) => {
+  // Payload is encodeURIComponent output. A bare % must not match: decodeURIComponent throws on it.
+  html = html.replace(/%%MATH_INLINE:((?:%[0-9A-Fa-f]{2}|[A-Za-z0-9\-_.!~*'()])+)%%/g, (_match, encoded) => {
     const formula = decodeURIComponent(encoded)
     try {
       return katex.renderToString(formula, { throwOnError: false, displayMode: false })

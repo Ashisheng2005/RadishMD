@@ -278,6 +278,8 @@ function parseMarkdownToBlocks(markdown: string): MarkdownBlock[] {
 function renderInlineMarkdown(text: string, baseFilePath?: string | null): string {
   let result = text
   const codePlaceholders: string[] = []
+  const imagePlaceholders: string[] = []
+  const hrefPlaceholders: string[] = []
 
   const trimmedText = text.trim()
   const parsedImageReference = parseImageReference(trimmedText, true)
@@ -307,10 +309,22 @@ function renderInlineMarkdown(text: string, baseFilePath?: string | null): strin
     return url.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
   }
 
+  // Hold the tag until after emphasis. _title_ in a path would otherwise split the <img>.
   result = result.replace(
     /!\[([^\]]*)\]\((&lt;[\s\S]*?&gt;|[^)]+)\)/g,
-    (_match, alt, src) => buildImageTag(decodeUrl(src), alt || "图片", baseFilePath)
+    (_match, alt, src) => {
+      const key = `\x00IMG:${imagePlaceholders.length}\x00`
+      imagePlaceholders.push(buildImageTag(decodeUrl(src), alt || "图片", baseFilePath))
+      return key
+    }
   )
+
+  // Hold the destination until after emphasis. _title_ in a URL would otherwise become italic.
+  result = result.replace(/(\[[^\]]+\]\()(&lt;[\s\S]*?&gt;|[^)]+)(\))/g, (_match, open, href, close) => {
+    const key = `\x00HREF:${hrefPlaceholders.length}\x00`
+    hrefPlaceholders.push(href)
+    return `${open}${key}${close}`
+  })
 
   // Process other markdown
   result = renderMarkdownEmphasis(result)
@@ -318,10 +332,12 @@ function renderInlineMarkdown(text: string, baseFilePath?: string | null): strin
   result = result.replace(/\$([^$\n]+)\$/g, (_match, formula) => MATH_INLINE_PLACEHOLDER(formula))
   // After emphasis and math, so their newline guards still see a real newline.
   result = result.replace(/\n/g, "<br>")
+  result = result.replace(/\x00HREF:(\d+)\x00/g, (_match, index) => hrefPlaceholders[Number(index)] ?? "")
   result = result.replace(/\[([^\]]+)\]\((&lt;[\s\S]*?&gt;|[^)]+)\)/g, (_match, label, href) => {
     const destination = href.startsWith("&lt;") && href.endsWith("&gt;") ? href.slice(4, -4) : href
     return `<a href="${destination}" class="text-primary underline underline-offset-2 cursor-pointer">${label}</a>`
   })
+  result = result.replace(/\x00IMG:(\d+)\x00/g, (_match, index) => imagePlaceholders[Number(index)] ?? "")
   result = result.replace(/\x00CODE:(\d+)\x00/g, (_match, index) => codePlaceholders[Number(index)] ?? "")
 
   return result

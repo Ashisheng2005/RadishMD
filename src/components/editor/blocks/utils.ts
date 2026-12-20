@@ -358,6 +358,8 @@ export function renderInlineMarkdown(text: string, baseFilePath?: string | null)
   // Normalize line endings first to prevent extra spacing with CRLF files
   let result = text.replace(/\r\n?/g, "\n")
   const codePlaceholders: string[] = []
+  const imagePlaceholders: string[] = []
+  const hrefPlaceholders: string[] = []
 
   // Block math formula $$MATH$$: - must be handled before inline math
   if (result.startsWith("$$MATH$$:")) {
@@ -401,23 +403,31 @@ export function renderInlineMarkdown(text: string, baseFilePath?: string | null)
     return key
   })
 
+  // Hold the tag until after emphasis. _title_ in a path would otherwise split the URL.
+  result = result.replace(
+    /!\[([^\]]*)\]\((<[^>\n]*>|[^)]+)\)/g,
+    (_match, alt, src) => {
+      const key = `\x00IMG:${imagePlaceholders.length}\x00`
+      const resolvedSrc = resolveImageSource(src, baseFilePath)
+      imagePlaceholders.push(`<img src="${escapeHtml(resolvedSrc)}" alt="${escapeHtml(alt || "图片")}" class="max-w-full rounded-md my-2" />`)
+      return key
+    }
+  )
+  // Hold the destination until after emphasis. _title_ in a URL would otherwise become italic.
+  result = result.replace(/(\[[^\]]+\]\()(<[^>\n]*>|[^)]+)(\))/g, (_match, open, href, close) => {
+    const key = `\x00HREF:${hrefPlaceholders.length}\x00`
+    hrefPlaceholders.push(href)
+    return `${open}${key}${close}`
+  })
   result = renderMarkdownEmphasis(result)
 
   // Inline math $...$
   result = result.replace(/\$([^$\n]+)\$/g, (_match, formula) => renderMathInline(formula))
   // After emphasis and math, so their newline guards still see a real newline.
   result = result.replace(/\n/g, "<br>")
+  result = result.replace(/\x00HREF:(\d+)\x00/g, (_match, index) => hrefPlaceholders[Number(index)] ?? "")
 
-  // Images (markdown style) - resolve local image paths to asset URLs
-  result = result.replace(
-    /!\[([^\]]*)\]\((<[^>\n]*>|[^)]+)\)/g,
-    (_match, alt, src) => {
-      const resolvedSrc = resolveImageSource(src, baseFilePath)
-      return `<img src="${escapeHtml(resolvedSrc)}" alt="${escapeHtml(alt || "图片")}" class="max-w-full rounded-md my-2" />`
-    }
-  )
-
-  // Links
+  // Links. Restore images after this, or a path containing ]( becomes a link inside the tag.
   result = result.replace(
     /\[([^\]]+)\]\((<[^>\n]*>|[^)]+)\)/g,
     (_match, label, href) => {
@@ -425,6 +435,7 @@ export function renderInlineMarkdown(text: string, baseFilePath?: string | null)
       return `<a href="${escapeHtml(destination)}" class="text-primary underline underline-offset-2 cursor-pointer">${label}</a>`
     }
   )
+  result = result.replace(/\x00IMG:(\d+)\x00/g, (_match, index) => imagePlaceholders[Number(index)] ?? "")
   result = result.replace(/\x00CODE:(\d+)\x00/g, (_match, index) => codePlaceholders[Number(index)] ?? "")
 
   return result
