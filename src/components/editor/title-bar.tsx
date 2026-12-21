@@ -11,6 +11,7 @@ import {
   Search,
   FileOutput,
   FileText,
+  MessagesSquare,
 } from "lucide-react"
 import { useCallback, useDeferredValue, useEffect, useRef, useState, useTransition } from "react"
 import { Button } from "@/components/ui/button"
@@ -26,7 +27,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import { cn } from "@/lib/utils"
-import { SettingsDialog } from "./settings-dialog"
+import { SettingsDialog, type SettingsSection } from "./settings-dialog"
 import { exportActiveFile } from "@/lib/export-document"
 
 interface TitleBarProps {
@@ -34,6 +35,9 @@ interface TitleBarProps {
   latestVersion: string | null
   updateCheckState: "idle" | "checking" | "up-to-date" | "update-available"
   onCheckForUpdates: () => void
+  aiPanelOpen: boolean
+  onToggleAiPanel: () => void
+  openSettingsToken: number
 }
 
 function escapeRegExp(value: string) {
@@ -124,6 +128,9 @@ export function TitleBar({
   latestVersion,
   updateCheckState,
   onCheckForUpdates,
+  aiPanelOpen,
+  onToggleAiPanel,
+  openSettingsToken,
 }: TitleBarProps) {
   const {
     files,
@@ -152,6 +159,13 @@ export function TitleBar({
   const [isSearchWorkerReady, setIsSearchWorkerReady] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
+  const [preferredSection, setPreferredSection] = useState<SettingsSection | null>(null)
+
+  useEffect(() => {
+    if (!openSettingsToken) return
+    setPreferredSection("models")
+    setIsSettingsOpen(true)
+  }, [openSettingsToken])
   const searchInputRef = useRef<HTMLInputElement>(null)
   const searchWorkerRef = useRef<Worker | null>(null)
   const searchRequestIdRef = useRef(0)
@@ -586,6 +600,26 @@ export function TitleBar({
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
+                variant={aiPanelOpen ? "secondary" : "ghost"}
+                size="icon"
+                className="h-7 w-7"
+                aria-label="对话"
+                aria-pressed={aiPanelOpen}
+                onClick={onToggleAiPanel}
+              >
+                <MessagesSquare className="h-4 w-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" className="text-xs">
+              {aiPanelOpen ? "收起对话" : "打开对话"}
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+
+        <TooltipProvider delayDuration={300}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
                 variant="ghost"
                 size="icon"
                 className="h-7 w-7"
@@ -641,7 +675,11 @@ export function TitleBar({
         </TooltipProvider>
         <SettingsDialog
           open={isSettingsOpen}
-          onOpenChange={setIsSettingsOpen}
+          onOpenChange={(open) => {
+            setIsSettingsOpen(open)
+            if (!open) setPreferredSection(null)
+          }}
+          preferredSection={preferredSection}
           checkingForUpdate={checkingForUpdate}
           latestVersion={latestVersion}
           updateCheckState={updateCheckState}

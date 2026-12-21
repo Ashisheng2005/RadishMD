@@ -91,7 +91,7 @@ StatusBar
 
 四个互斥状态：关、低、中、高。默认关。从关切到开时落在「中」。这一档只活在当前页面状态里，不写入 `ai.json`。
 
-关：请求体不带任何思考字段。
+关：DeepSeek 传 `thinking.type: disabled`，Qwen 传 `enable_thinking: false`。认不出的接口不传这些字段。
 开：按第 6 节映射。思考条默认折叠，标题为「思考」。没有收到思考文本时不渲染这条。用户点开后看原文，不做 Markdown 渲染。
 
 ### 4.5 设置页
@@ -163,7 +163,7 @@ Rust 新增 `src-tauri/src/ai.rs`，在 `lib.rs` 里 `mod ai` 并注册命令。
 | DeepSeek | `thinking`: `{ "type": "enabled" }`，再加同样的 `reasoning_effort` |
 | Qwen | 顶层 `enable_thinking: true`，以及 `chat_template_kwargs.enable_thinking: true`。不发送 `reasoning_effort`，Qwen 兼容接口不认这组枚举 |
 
-关的时候这三个字段都不出现。不要发送 `reasoning_effort: "none"` 或 `thinking.type: "disabled"`，部分网关会拒未知枚举。
+关的时候，DeepSeek 传 `thinking: { "type": "disabled" }`，Qwen 传 `enable_thinking: false` 和同样的 `chat_template_kwargs`。认不出的接口不传思考字段，也不要发送 `reasoning_effort: "none"`。DeepSeek 和 Qwen 默认会思考，只省略字段关不掉。
 
 前端循环：
 
@@ -173,7 +173,7 @@ Rust 新增 `src-tauri/src/ai.rs`，在 `lib.rs` 里 `mod ai` 并注册命令。
 4. `finishReason` 是 `tool_calls`：在前端执行工具，把 `role: "tool"` 消息接上，再发下一轮。最多 4 轮。第 5 次仍要工具时，在正文末尾写「工具调用次数已达上限」，结束。
 5. `error`：气泡里显示错误文本，不弹全局 toast。
 
-发给模型的 `messages` 只含 `system`、`user`、`assistant`、`tool`。思考文本不写回 `messages`，避免下一轮把思考当正文。
+发给模型的 `messages` 只含 `system`、`user`、`assistant`、`tool`。界面不把思考当正文展示。请求带 `tools` 且厂商是 DeepSeek 时，assistant 消息必须带回已产生的 `reasoning_content`，否则接口返回 400。其他厂商去掉这个字段。
 
 系统提示固定一句：用户消息里的 `[文件名:行号]` 是编辑器选区；需要选区以外的内容时调用 `read_document`，不要编造未读到的正文。
 
@@ -263,7 +263,7 @@ Rust 新增 `src-tauri/src/ai.rs`，在 `lib.rs` 里 `mod ai` 并注册命令。
 1. 配置读写和设置页。完成标准：保存两条配置，重启应用后还在；`localStorage` 里搜不到 apiKey；测试按钮对错误 key 显示失败原因。
 2. 空对话栏和标题栏按钮。完成标准：默认看不见栏；按钮能打开和关闭；打开时章节轨不盖在栏上；大纲仍可独立开关。
 3. 流式对话，先不挂工具、思考保持关。完成标准：回答逐字出现；停止后不再追加；错误显示在气泡里。
-4. 思考档位和折叠。完成标准：关时请求 JSON 没有思考字段；开时按厂商带上第 6 节的字段；思考文本默认折叠，点开可见，且不出现在下一轮 `messages` 里。
+4. 思考档位和折叠。完成标准：DeepSeek 关时带 `thinking.type: disabled`，Qwen 关时带 `enable_thinking: false`；开时按第 6 节带字段；思考文本默认折叠。DeepSeek 带工具的后续请求带回 `reasoning_content`。
 5. 滚动锚点。完成标准：正文第一行到来时滚到滚动区顶部，之后 token 增加不再把视图拉到底。
 6. 选区标签。完成标准：分屏 textarea 和分屏预览各选一段，聚焦输入框后出现 `[文件名:行号]`；气泡不含原文；请求体含原文和路径。
 7. `read_document`。完成标准：提问明确要求看选区以外的段落时，模型能拿到带行号的正文；未保存修改被读到；超过 200 行会被截断并说明。

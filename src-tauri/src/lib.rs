@@ -14,6 +14,7 @@ use tauri::Manager;
 use tauri::{Emitter, WindowEvent};
 use tauri_plugin_cli::CliExt;
 
+mod ai;
 mod export_pdf;
 
 const GITHUB_OWNER: &str = "Ashisheng2005";
@@ -460,7 +461,7 @@ fn read_optional_text(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn load_storage_file(app: &tauri::AppHandle, file_name: &str) -> Result<Option<String>, String> {
+pub(crate) fn load_storage_file(app: &tauri::AppHandle, file_name: &str) -> Result<Option<String>, String> {
     let path = relative_storage_path(file_name)?;
     if let Some(content) = read_optional_text(&path)? {
         return Ok(Some(content));
@@ -486,7 +487,7 @@ fn load_storage_file(app: &tauri::AppHandle, file_name: &str) -> Result<Option<S
     Ok(Some(legacy))
 }
 
-fn save_storage_file(file_name: &str, content: &str) -> Result<(), String> {
+pub(crate) fn save_storage_file(file_name: &str, content: &str) -> Result<(), String> {
     atomic_write_text(&relative_storage_path(file_name)?, content)
 }
 
@@ -1014,7 +1015,12 @@ pub fn run() {
             export_pdf::fail_export_render,
             export_pdf::close_export_preview,
             export_pdf::prepare_export_preview,
-            export_pdf::export_pdf
+            export_pdf::export_pdf,
+            ai::load_ai_config,
+            ai::save_ai_config,
+            ai::ai_probe_provider,
+            ai::ai_chat_stream,
+            ai::ai_chat_cancel
         ])
         .setup(|app| {
             let window = app.get_webview_window("main").unwrap();

@@ -269,8 +269,9 @@ export function SectionRail() {
   return (
     <div
       ref={hostRef}
-      className="pointer-events-none fixed inset-y-0 right-0 z-30"
+      className="pointer-events-none fixed inset-y-0 z-30"
       style={{
+        right: "var(--ai-panel-width, 0px)",
         opacity: shown ? 1 : 0,
         transition: reduceMotion ? "none" : `opacity ${shown ? 180 : 120}ms ease-out`,
       }}

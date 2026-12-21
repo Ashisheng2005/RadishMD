@@ -1,17 +1,19 @@
-import { useState } from "react"
-import { Info, Palette, PenLine } from "lucide-react"
+import { useEffect, useState } from "react"
+import { Bot, Info, Palette, PenLine } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 import { AppearanceSettings } from "./appearance-settings"
 import { EditingSettings } from "./editing-settings"
+import { AiSettings } from "./ai-settings"
 
-type SettingsSection = "appearance" | "editing" | "about"
+export type SettingsSection = "appearance" | "editing" | "models" | "about"
 
 const SECTIONS: Array<{ id: SettingsSection; label: string; icon: typeof Palette }> = [
   { id: "appearance", label: "外观", icon: Palette },
   { id: "editing", label: "编辑", icon: PenLine },
+  { id: "models", label: "模型", icon: Bot },
   { id: "about", label: "关于", icon: Info },
 ]
 
@@ -22,6 +24,7 @@ interface SettingsDialogProps {
   latestVersion: string | null
   updateCheckState: "idle" | "checking" | "up-to-date" | "update-available"
   onCheckForUpdates: () => void
+  preferredSection?: SettingsSection | null
 }
 
 export function SettingsDialog({
@@ -31,8 +34,12 @@ export function SettingsDialog({
   latestVersion,
   updateCheckState,
   onCheckForUpdates,
+  preferredSection,
 }: SettingsDialogProps) {
   const [section, setSection] = useState<SettingsSection>("appearance")
+  useEffect(() => {
+    if (preferredSection) setSection(preferredSection)
+  }, [preferredSection])
   const updateStatusText =
     updateCheckState === "checking"
       ? "检查中"
@@ -47,7 +54,7 @@ export function SettingsDialog({
       <DialogContent className="flex h-[min(32rem,calc(100vh-4rem))] w-full max-w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
         <DialogHeader className="border-b border-border px-5 py-4 pr-12">
           <DialogTitle className="text-base">设置</DialogTitle>
-          <DialogDescription className="text-xs">外观、编辑偏好和版本信息。</DialogDescription>
+          <DialogDescription className="text-xs">外观、编辑、模型和版本信息。</DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-1">
           <nav className="flex w-40 shrink-0 flex-col gap-1 border-r border-border bg-muted/30 p-2" aria-label="设置分类">
@@ -84,6 +91,12 @@ export function SettingsDialog({
                 <>
                   <SectionHeading title="编辑" description="插入链接和图片时的行为。" />
                   <EditingSettings />
+                </>
+              )}
+              {section === "models" && (
+                <>
+                  <SectionHeading title="模型" description="OpenAI 兼容接口。可保存多条并测试连接。" />
+                  <AiSettings />
                 </>
               )}
               {section === "about" && (

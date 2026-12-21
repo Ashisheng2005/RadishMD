@@ -5,6 +5,8 @@ import { listen } from "@tauri-apps/api/event"
 import { toast } from "sonner"
 import { getPathStatus, normalizeFilePath, useEditorStore } from "@/lib/editor-store"
 import { TitleBar } from "./title-bar"
+import { AiPanel } from "./ai-panel"
+import { AI_PANEL_WIDTH } from "@/lib/ai/types"
 import { Sidebar } from "./sidebar"
 import { EditorArea } from "./editor-area"
 import { Outline } from "./outline"
@@ -49,6 +51,8 @@ export function Editor() {
   const [cancellingDownload, setCancellingDownload] = useState(false)
   const [downloadedAssets, setDownloadedAssets] = useState<Record<string, string>>({})
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
+  const [aiPanelOpen, setAiPanelOpen] = useState(false)
+  const [openSettingsToken, setOpenSettingsToken] = useState(0)
   const [unsavedFilesForClose, setUnsavedFilesForClose] = useState<{ id: string; name: string }[]>([])
   const activeDownloadIdRef = useRef<string | null>(null)
   const hasAutoCheckedUpdate = useRef(false)
@@ -852,17 +856,22 @@ export function Editor() {
         "h-screen w-screen flex flex-col overflow-hidden",
         "bg-background text-foreground"
       )}
+      style={{ ["--ai-panel-width" as string]: aiPanelOpen ? AI_PANEL_WIDTH : "0px" }}
     >
       <TitleBar
         checkingForUpdate={checkingForUpdate}
         latestVersion={updateInfo?.latest_version ?? null}
         updateCheckState={updateCheckState}
         onCheckForUpdates={() => void checkForUpdates(true)}
+        aiPanelOpen={aiPanelOpen}
+        onToggleAiPanel={() => setAiPanelOpen((open) => !open)}
+        openSettingsToken={openSettingsToken}
       />
       <div className="flex-1 flex overflow-hidden">
         <Sidebar />
         <EditorArea />
         <Outline />
+        {aiPanelOpen && <AiPanel onOpenSettings={() => setOpenSettingsToken((token) => token + 1)} />}
       </div>
       <SectionRail />
       <StatusBar />
