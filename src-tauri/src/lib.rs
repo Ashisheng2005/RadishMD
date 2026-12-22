@@ -15,6 +15,7 @@ use tauri::{Emitter, WindowEvent};
 use tauri_plugin_cli::CliExt;
 
 mod ai;
+mod chat_store;
 mod export_pdf;
 
 const GITHUB_OWNER: &str = "Ashisheng2005";
@@ -1020,7 +1021,13 @@ pub fn run() {
             ai::save_ai_config,
             ai::ai_probe_provider,
             ai::ai_chat_stream,
-            ai::ai_chat_cancel
+            ai::ai_chat_cancel,
+            ai::ai_http_stream,
+            ai::ai_env_present,
+            chat_store::chat_list,
+            chat_store::chat_load,
+            chat_store::chat_save,
+            chat_store::chat_delete
         ])
         .setup(|app| {
             let window = app.get_webview_window("main").unwrap();

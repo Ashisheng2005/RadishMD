@@ -1,16 +1,29 @@
-export type ThinkingLevel = "off" | "low" | "medium" | "high"
+export type ThinkingLevel = "off" | "low" | "medium" | "high" | "max"
+export type AiProtocol = "openai-chat" | "openai-responses" | "anthropic-messages" | "gemini"
 
-export interface AiProfile {
+export interface AiModel {
   id: string
+  name: string
+  context: string
+  maxOutput: string
+  imageInput: boolean
+  reasoning: boolean
+}
+
+export interface AiProvider {
+  id: string
+  displayName: string
+  protocol: AiProtocol
   baseUrl: string
-  modelName: string
   apiKey: string
+  envName?: string
+  models: AiModel[]
 }
 
 export interface AiConfig {
-  version: 1
-  activeId: string | null
-  profiles: AiProfile[]
+  version: 2
+  activeModelId: string | null
+  providers: AiProvider[]
 }
 
 export interface ToolCall {
@@ -22,12 +35,20 @@ export interface ToolCall {
   }
 }
 
+export interface ChatExtra {
+  signature?: string
+  redactedThinking?: string
+  responsesItems?: unknown[]
+  geminiParts?: Array<Record<string, unknown>>
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool"
   content: string
   reasoning_content?: string
   tool_calls?: ToolCall[]
   tool_call_id?: string
+  extra?: ChatExtra
 }
 
 export interface SelectionChip {
@@ -38,37 +59,37 @@ export interface SelectionChip {
   text: string
 }
 
-export interface AiChunk {
-  requestId: string
-  kind: "content" | "reasoning" | "tool_delta" | "done" | "error"
-  text?: string | null
-  finishReason?: string | null
-  toolCall?: {
-    index: number
-    id: string
-    name: string
-    argumentsDelta: string
-  } | null
-}
+export const AI_HTTP_EVENT = "radishmd://ai-http"
+export const AI_PANEL_DEFAULT_WIDTH = 352
 
-export const AI_CHUNK_EVENT = "radishmd://ai-chunk"
-export const AI_PANEL_WIDTH = "22rem"
+export interface ContextUsage {
+  input: number
+  cached: number
+}
+export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high", "max"]
 
 export function emptyAiConfig(): AiConfig {
-  return { version: 1, activeId: null, profiles: [] }
+  return { version: 2, activeModelId: null, providers: [] }
+}
+
+export function modelKey(providerId: string, modelId: string) {
+  return `${providerId}/${modelId}`
+}
+
+export function findActiveModel(config: AiConfig, activeModelId = config.activeModelId) {
+  if (!activeModelId) return null
+  for (const provider of config.providers) {
+    for (const model of provider.models) {
+      if (modelKey(provider.id, model.id) === activeModelId) return { provider, model }
+    }
+  }
+  const [providerId, modelId] = activeModelId.split("/")
+  const provider = config.providers.find((item) => item.id === providerId)
+  const model = provider?.models.find((item) => item.id === modelId)
+  return provider && model ? { provider, model } : null
 }
 
 export function chipLabel(chip: SelectionChip) {
   const lines = chip.startLine === chip.endLine ? `${chip.startLine}` : `${chip.startLine}-${chip.endLine}`
   return `[${chip.name}:${lines}]`
-}
-
-export function profileOptionLabel(profile: AiProfile) {
-  let host = profile.baseUrl
-  try {
-    host = new URL(profile.baseUrl).host
-  } catch {
-    host = profile.baseUrl.slice(0, 24)
-  }
-  return host ? `${profile.modelName} · ${host}` : profile.modelName
 }

@@ -1,3 +1,4 @@
+use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
@@ -9,9 +10,11 @@ use tauri::{AppHandle, Emitter};
 
 const AI_FILE_NAME: &str = "ai.json";
 const AI_EVENT: &str = "radishmd://ai-chunk";
+const AI_HTTP_EVENT: &str = "radishmd://ai-http";
 
 struct ActiveChat {
     request_id: String,
+    group_id: String,
     cancel: std::sync::Arc<AtomicBool>,
 }
 
@@ -22,7 +25,7 @@ fn chat_lock() -> std::sync::MutexGuard<'static, Option<ActiveChat>> {
 }
 
 #[derive(Deserialize)]
-struct AiProfile {
+pub struct AiProfile {
     #[serde(rename = "baseUrl")]
     base_url: String,
     #[serde(rename = "modelName")]
@@ -32,7 +35,7 @@ struct AiProfile {
 }
 
 #[derive(Deserialize)]
-struct ChatArgs {
+pub struct ChatArgs {
     #[serde(rename = "requestId")]
     request_id: String,
     profile: AiProfile,
@@ -351,11 +354,150 @@ fn read_stream(app: AppHandle, request_id: String, response: reqwest::blocking::
     emit_chunk(&app, &request_id, "done", None, finish_reason, None);
 }
 
+#[derive(Deserialize)]
+pub struct HttpArgs {
+    #[serde(rename = "requestId")]
+    request_id: String,
+    method: String,
+    url: String,
+    headers: std::collections::HashMap<String, String>,
+    #[serde(rename = "bodyBase64")]
+    body_base64: String,
+    #[serde(rename = "envName")]
+    env_name: Option<String>,
+    #[serde(rename = "groupId")]
+    group_id: Option<String>,
+}
+
+fn set_header(headers: &mut std::collections::HashMap<String, String>, name: &str, value: String) -> bool {
+    let Some(key) = headers.keys().find(|key| key.eq_ignore_ascii_case(name)).cloned() else {
+        return false;
+    };
+    headers.insert(key, value);
+    true
+}
+
+fn emit_http(app: &AppHandle, request_id: &str, payload: Value) {
+    let mut body = payload;
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("requestId".to_string(), json!(request_id));
+    }
+    let _ = app.emit(AI_HTTP_EVENT, body);
+}
+
+fn apply_env_header(headers: &mut std::collections::HashMap<String, String>, env_name: &Option<String>) -> Result<(), String> {
+    let Some(name) = env_name.as_ref().map(|value| value.trim()).filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    if !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        return Err("环境变量名无效".to_string());
+    }
+    let value = std::env::var(name).map_err(|_| format!("未检测到环境变量 {name}"))?;
+    if value.is_empty() {
+        return Err(format!("未检测到环境变量 {name}"));
+    }
+    if set_header(headers, "x-api-key", value.clone()) || set_header(headers, "x-goog-api-key", value.clone()) {
+        return Ok(());
+    }
+    let bearer = format!("Bearer {value}");
+    if !set_header(headers, "authorization", bearer.clone()) {
+        headers.insert("authorization".to_string(), bearer);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ai_env_present(name: String) -> bool {
+    let name = name.trim();
+    if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        return false;
+    }
+    std::env::var(name).ok().is_some_and(|value| !value.is_empty())
+}
+
+#[tauri::command]
+pub fn ai_http_stream(app: AppHandle, args: HttpArgs) -> Result<(), String> {
+    let mut headers = args.headers;
+    apply_env_header(&mut headers, &args.env_name)?;
+    let body = base64::engine::general_purpose::STANDARD
+        .decode(args.body_base64.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    {
+        let mut active = chat_lock();
+        if let Some(previous) = active.take() {
+            previous.cancel.store(true, Ordering::SeqCst);
+        }
+        *active = Some(ActiveChat {
+            request_id: args.request_id.clone(),
+            group_id: args.group_id.clone().unwrap_or_else(|| args.request_id.clone()),
+            cancel: cancel.clone(),
+        });
+    }
+    let request_id = args.request_id.clone();
+    let method = args.method;
+    let url = args.url;
+    thread::spawn(move || {
+        let http = match client(None) {
+            Ok(http) => http,
+            Err(error) => {
+                emit_http(&app, &request_id, json!({ "kind": "error", "text": error }));
+                return;
+            }
+        };
+        let mut request = http.request(method.parse().unwrap_or(reqwest::Method::POST), &url);
+        for (key, value) in &headers {
+            if key.eq_ignore_ascii_case("authorization") || key.eq_ignore_ascii_case("x-goog-api-key") {
+                request = request.header(key, value);
+            } else if !key.eq_ignore_ascii_case("content-length") && !key.eq_ignore_ascii_case("host") {
+                request = request.header(key, value);
+            }
+        }
+        if !body.is_empty() {
+            request = request.body(body);
+        }
+        let response = match request.send() {
+            Ok(response) => response,
+            Err(error) => {
+                emit_http(&app, &request_id, json!({ "kind": "error", "text": error.to_string() }));
+                return;
+            }
+        };
+        let status = response.status().as_u16();
+        let response_headers: std::collections::HashMap<String, String> = response
+            .headers()
+            .iter()
+            .filter_map(|(key, value)| value.to_str().ok().map(|text| (key.to_string(), text.to_string())))
+            .collect();
+        emit_http(&app, &request_id, json!({ "kind": "head", "status": status, "headers": response_headers }));
+        let mut reader = response;
+        let mut buffer = [0u8; 8192];
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            match std::io::Read::read(&mut reader, &mut buffer) {
+                Ok(0) => break,
+                Ok(size) => {
+                    let data = base64::engine::general_purpose::STANDARD.encode(&buffer[..size]);
+                    emit_http(&app, &request_id, json!({ "kind": "chunk", "data": data }));
+                }
+                Err(error) => {
+                    emit_http(&app, &request_id, json!({ "kind": "error", "text": error.to_string() }));
+                    return;
+                }
+            }
+        }
+        emit_http(&app, &request_id, json!({ "kind": "end" }));
+    });
+    Ok(())
+}
+
 #[tauri::command]
 pub fn ai_chat_cancel(request_id: String) {
     let active = chat_lock();
     if let Some(chat) = active.as_ref() {
-        if chat.request_id == request_id {
+        if chat.request_id == request_id || chat.group_id == request_id {
             chat.cancel.store(true, Ordering::SeqCst);
         }
     }
@@ -375,6 +517,7 @@ pub fn ai_chat_stream(app: AppHandle, args: ChatArgs) -> Result<(), String> {
         }
         *active = Some(ActiveChat {
             request_id: args.request_id.clone(),
+            group_id: args.request_id.clone(),
             cancel: cancel.clone(),
         });
     }

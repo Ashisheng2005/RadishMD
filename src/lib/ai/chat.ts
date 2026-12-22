@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core"
-import { listen, type UnlistenFn } from "@tauri-apps/api/event"
-import { AI_CHUNK_EVENT, type AiChunk, type AiProfile, type ChatMessage, type ThinkingLevel, type ToolCall } from "./types"
-import { AI_TOOLS, runTool, type ToolResult } from "./tools"
+import { streamProvider } from "./protocols"
+import type { AiProvider, ChatExtra, ChatMessage, ContextUsage, ThinkingLevel, ToolCall } from "./types"
+import { runTool, type ToolResult } from "./tools"
 
 const SYSTEM_PROMPT = "用户消息里的 [文件名:行号] 是编辑器选区。需要选区以外的内容时调用 read_document，不要编造未读到的正文。"
 const MAX_TOOL_ROUNDS = 4
@@ -12,6 +12,8 @@ export interface StreamResult {
   toolCalls: ToolCall[]
   finishReason: string | null
   error?: string
+  extra?: ChatExtra
+  usage?: ContextUsage
 }
 
 interface ToolSlot {
@@ -20,17 +22,10 @@ interface ToolSlot {
   arguments: string
 }
 
-function profilePayload(profile: AiProfile) {
-  return {
-    baseUrl: profile.baseUrl.trim().replace(/\/+$/, ""),
-    modelName: profile.modelName.trim(),
-    apiKey: profile.apiKey,
-  }
-}
-
 export async function streamOnce(options: {
   requestId: string
-  profile: AiProfile
+  provider: AiProvider
+  modelId: string
   messages: ChatMessage[]
   thinking: ThinkingLevel
   onDelta: (delta: { content?: string; reasoning?: string }) => void
@@ -39,65 +34,43 @@ export async function streamOnce(options: {
   const slots = new Map<number, ToolSlot>()
   let content = ""
   let reasoning = ""
-  let finishReason: string | null = null
-  let error: string | undefined
-  let resolveDone = () => {}
-  const done = new Promise<void>((resolve) => {
-    resolveDone = resolve
+  const streamed = await streamProvider({
+    provider: options.provider,
+    modelId: options.modelId,
+    messages: options.messages,
+    thinking: options.thinking,
+    requestId: options.requestId,
+    stopped: options.stopped,
+    onDelta: (delta) => {
+      if (delta.content) {
+        content += delta.content
+        options.onDelta({ content: delta.content })
+      }
+      if (delta.reasoning) {
+        reasoning += delta.reasoning
+        options.onDelta({ reasoning: delta.reasoning })
+      }
+      if (delta.toolCall) {
+        const slot = slots.get(delta.toolCall.index) ?? { id: "", name: "", arguments: "" }
+        if (delta.toolCall.id) slot.id = delta.toolCall.id
+        if (delta.toolCall.name) slot.name = delta.toolCall.name
+        slot.arguments += delta.toolCall.argumentsDelta
+        slots.set(delta.toolCall.index, slot)
+      }
+    },
   })
-
-  const unlisten: UnlistenFn = await listen<AiChunk>(AI_CHUNK_EVENT, (event) => {
-    const chunk = event.payload
-    if (!chunk || chunk.requestId !== options.requestId) return
-    if (chunk.kind === "content" && chunk.text) {
-      content += chunk.text
-      options.onDelta({ content: chunk.text })
-    } else if (chunk.kind === "reasoning" && chunk.text) {
-      reasoning += chunk.text
-      options.onDelta({ reasoning: chunk.text })
-    } else if (chunk.kind === "tool_delta" && chunk.toolCall) {
-      const slot = slots.get(chunk.toolCall.index) ?? { id: "", name: "", arguments: "" }
-      if (chunk.toolCall.id) slot.id = chunk.toolCall.id
-      if (chunk.toolCall.name) slot.name = chunk.toolCall.name
-      slot.arguments += chunk.toolCall.argumentsDelta || ""
-      slots.set(chunk.toolCall.index, slot)
-    } else if (chunk.kind === "error") {
-      error = chunk.text || "请求失败"
-      resolveDone()
-    } else if (chunk.kind === "done") {
-      finishReason = chunk.finishReason ?? null
-      resolveDone()
-    }
-  })
-
-  try {
-    await invoke("ai_chat_stream", {
-      args: {
-        requestId: options.requestId,
-        profile: profilePayload(options.profile),
-        messages: options.messages,
-        thinking: options.thinking,
-        tools: AI_TOOLS,
-      },
-    })
-    await Promise.race([done, options.stopped])
-  } finally {
-    unlisten()
-  }
-
+  const toolCalls = [...slots.values()].filter((slot) => slot.name)
   return {
     content,
     reasoning,
-    finishReason,
-    error,
-    toolCalls: [...slots.entries()]
-      .sort(([left], [right]) => left - right)
-      .map(([, slot]) => ({
-        id: slot.id,
-        type: "function" as const,
-        function: { name: slot.name, arguments: slot.arguments },
-      }))
-      .filter((call) => call.function.name),
+    finishReason: toolCalls.length ? "tool_calls" : "stop",
+    extra: streamed?.extra,
+    usage: streamed?.usage,
+    toolCalls: toolCalls.map((slot) => ({
+      id: slot.id,
+      type: "function" as const,
+      function: { name: slot.name, arguments: slot.arguments },
+    })),
   }
 }
 
@@ -106,13 +79,15 @@ export async function cancelChat(requestId: string) {
 }
 
 export async function runConversation(options: {
-  profile: AiProfile
+  provider: AiProvider
+  modelId: string
   thinking: ThinkingLevel
   history: ChatMessage[]
   onDelta: (delta: { content?: string; reasoning?: string; note?: string; error?: string }) => void
   stopped: Promise<void>
   isStopped: () => boolean
   onRequest: (requestId: string) => void
+  onUsage?: (usage: ContextUsage) => void
 }) {
   const messages: ChatMessage[] = [{ role: "system", content: SYSTEM_PROMPT }, ...options.history]
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
@@ -120,7 +95,8 @@ export async function runConversation(options: {
     options.onRequest(requestId)
     const result = await streamOnce({
       requestId,
-      profile: options.profile,
+      provider: options.provider,
+      modelId: options.modelId,
       messages,
       thinking: options.thinking,
       onDelta: options.onDelta,
@@ -136,7 +112,9 @@ export async function runConversation(options: {
       content: result.content,
       reasoning_content: result.reasoning || undefined,
       tool_calls: wantsTools ? toolCalls : undefined,
+      extra: result.extra,
     })
+    if (result.usage) options.onUsage?.(result.usage)
     if (options.isStopped()) return messages.slice(1)
     if (result.error) {
       options.onDelta({ error: result.error })

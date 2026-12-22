@@ -6,7 +6,7 @@ import { toast } from "sonner"
 import { getPathStatus, normalizeFilePath, useEditorStore } from "@/lib/editor-store"
 import { TitleBar } from "./title-bar"
 import { AiPanel } from "./ai-panel"
-import { AI_PANEL_WIDTH } from "@/lib/ai/types"
+import { AI_PANEL_DEFAULT_WIDTH } from "@/lib/ai/types"
 import { Sidebar } from "./sidebar"
 import { EditorArea } from "./editor-area"
 import { Outline } from "./outline"
@@ -52,6 +52,7 @@ export function Editor() {
   const [downloadedAssets, setDownloadedAssets] = useState<Record<string, string>>({})
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
   const [aiPanelOpen, setAiPanelOpen] = useState(false)
+  const [aiPanelWidth, setAiPanelWidth] = useState(AI_PANEL_DEFAULT_WIDTH)
   const [openSettingsToken, setOpenSettingsToken] = useState(0)
   const [unsavedFilesForClose, setUnsavedFilesForClose] = useState<{ id: string; name: string }[]>([])
   const activeDownloadIdRef = useRef<string | null>(null)
@@ -856,7 +857,7 @@ export function Editor() {
         "h-screen w-screen flex flex-col overflow-hidden",
         "bg-background text-foreground"
       )}
-      style={{ ["--ai-panel-width" as string]: aiPanelOpen ? AI_PANEL_WIDTH : "0px" }}
+      style={{ ["--ai-panel-width" as string]: aiPanelOpen ? `${aiPanelWidth}px` : "0px" }}
     >
       <TitleBar
         checkingForUpdate={checkingForUpdate}
@@ -871,7 +872,13 @@ export function Editor() {
         <Sidebar />
         <EditorArea />
         <Outline />
-        {aiPanelOpen && <AiPanel onOpenSettings={() => setOpenSettingsToken((token) => token + 1)} />}
+        {aiPanelOpen && (
+          <AiPanel
+            width={aiPanelWidth}
+            onWidthChange={setAiPanelWidth}
+            onOpenSettings={() => setOpenSettingsToken((token) => token + 1)}
+          />
+        )}
       </div>
       <SectionRail />
       <StatusBar />
