@@ -12,6 +12,20 @@ export interface ProtocolDelta {
 }
 
 const BUDGET: Record<Exclude<Effort, "off">, number> = { low: 2048, medium: 8192, high: 16384, max: 32000 }
+const ANSWER_TOKENS = 8192
+const PROBE_TIMEOUT_MS = 20000
+
+export type FinishReason = "stop" | "tool_calls" | "length" | "other"
+
+function normalizeFinishReason(reason: string | null | undefined): FinishReason | null {
+  if (!reason) return null
+  const value = reason.toLowerCase()
+  if (value === "finish_reason_unspecified") return null
+  if (value === "stop" || value === "end_turn" || value === "stop_sequence") return "stop"
+  if (value === "tool_calls" || value === "tool_use" || value === "function_call") return "tool_calls"
+  if (value === "length" || value === "max_tokens" || value === "max_output_tokens") return "length"
+  return "other"
+}
 
 function hostOf(baseUrl: string) {
   try {
@@ -186,41 +200,75 @@ function providerBase(baseUrl: string) {
   return baseUrl.replace(/\/v1\/?$/, "")
 }
 
-export async function listProviderModels(provider: AiProvider) {
+async function fetchModelIds(provider: AiProvider, signal?: AbortSignal) {
   const auth = keyAndFetch(provider)
-  try {
-    if (provider.protocol === "anthropic-messages") {
-      const client = new Anthropic({ apiKey: auth.apiKey, baseURL: provider.baseUrl, fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
-      const page = await client.models.list()
-      return page.data.map((item) => item.id).filter(Boolean)
-    }
-    if (provider.protocol === "gemini") {
-      const ai = new GoogleGenAI({
-        apiKey: auth.apiKey,
-        httpOptions: { baseUrl: provider.baseUrl, fetch: auth.fetch, retryOptions: { attempts: 1 } },
-      })
-      const pager = await ai.models.list()
-      return pager.page.map((item) => item.name?.split("/").pop() || "").filter(Boolean)
-    }
-    const client = new OpenAI({ apiKey: auth.apiKey, baseURL: provider.baseUrl, fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
-    const page = await client.models.list()
+  if (provider.protocol === "anthropic-messages") {
+    const client = new Anthropic({ apiKey: auth.apiKey, baseURL: providerBase(provider.baseUrl), fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
+    const page = await client.models.list(undefined, { signal })
     return page.data.map((item) => item.id).filter(Boolean)
+  }
+  if (provider.protocol === "gemini") {
+    const ai = new GoogleGenAI({
+      apiKey: auth.apiKey,
+      httpOptions: { baseUrl: provider.baseUrl, fetch: auth.fetch, retryOptions: { attempts: 1 } },
+    })
+    const pager = await ai.models.list({ config: { abortSignal: signal } })
+    return pager.page.map((item) => item.name?.split("/").pop() || "").filter(Boolean)
+  }
+  const client = new OpenAI({ apiKey: auth.apiKey, baseURL: provider.baseUrl, fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
+  const page = await client.models.list({ signal })
+  return page.data.map((item) => item.id).filter(Boolean)
+}
+
+async function shortCompletion(provider: AiProvider, modelId: string) {
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const stopped = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true
+      resolve()
+    }, PROBE_TIMEOUT_MS)
+  })
+  try {
+    await streamProvider({
+      provider,
+      modelId,
+      messages: [{ role: "user", content: "hi" }],
+      thinking: "off",
+      onDelta: () => undefined,
+      stopped,
+      maxOutputTokens: 16,
+    })
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+  if (timedOut) throw new Error("连接测试超时")
+}
+
+export async function listProviderModels(provider: AiProvider, fallbackModelId?: string) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
+  try {
+    return await fetchModelIds(provider, controller.signal)
   } catch (error) {
-    throwSdk(error)
+    if (!fallbackModelId) {
+      if (controller.signal.aborted) throw new Error("获取模型列表超时")
+      throwSdk(error)
+    }
+    await shortCompletion(provider, fallbackModelId)
+    return []
+  } finally {
+    clearTimeout(timer)
   }
 }
 
 export async function probeProvider(provider: AiProvider, modelId: string) {
-  const ids = await listProviderModels(provider).catch(() => [] as string[])
-  if (ids.length > 0) return
-  await streamProvider({
-    provider,
-    modelId,
-    messages: [{ role: "user", content: "hi" }],
-    thinking: "off",
-    onDelta: () => undefined,
-    stopped: new Promise(() => undefined),
-  })
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
+  const ids = await fetchModelIds(provider, controller.signal).catch(() => null)
+  clearTimeout(timer)
+  if (ids && ids.length > 0) return
+  await shortCompletion(provider, modelId)
 }
 
 export async function streamProvider(options: {
@@ -231,7 +279,8 @@ export async function streamProvider(options: {
   onDelta: (delta: ProtocolDelta) => void
   stopped: Promise<void>
   requestId?: string
-}): Promise<{ extra?: ChatExtra; usage?: ContextUsage } | undefined> {
+  maxOutputTokens?: number
+}): Promise<{ extra?: ChatExtra; usage?: ContextUsage; finishReason?: FinishReason | null } | undefined> {
   const controller = new AbortController()
   options.stopped.then(() => controller.abort())
   try {
@@ -279,10 +328,12 @@ async function streamChat(options: Parameters<typeof streamProvider>[0], signal:
     body.reasoning_effort = options.thinking
     if (vendor === "deepseek") body.thinking = { type: "enabled" }
   }
+  if (options.maxOutputTokens) body.max_tokens = options.maxOutputTokens
   const stream = await client.chat.completions.create(body as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming, { signal })
   let usage: ContextUsage | undefined
+  let finishReason: FinishReason | null = null
   for await (const chunk of stream) {
-    if (signal.aborted) return
+    if (signal.aborted) return { usage, finishReason }
     const delta = chunk.choices[0]?.delta
     if (delta?.content) options.onDelta({ content: delta.content })
     const reasoning = (delta as { reasoning_content?: string } | undefined)?.reasoning_content
@@ -299,8 +350,10 @@ async function streamChat(options: Parameters<typeof streamProvider>[0], signal:
     }
     const next = readUsage(chunk.usage)
     if (next) usage = next
+    const reason = normalizeFinishReason(chunk.choices[0]?.finish_reason)
+    if (reason) finishReason = reason
   }
-  return { usage }
+  return { usage, finishReason }
 }
 
 async function streamResponses(options: Parameters<typeof streamProvider>[0], signal: AbortSignal) {
@@ -319,13 +372,21 @@ async function streamResponses(options: Parameters<typeof streamProvider>[0], si
       parameters: tool.function.parameters,
       strict: false,
     })),
+    ...(options.maxOutputTokens ? { max_output_tokens: options.maxOutputTokens } : {}),
   } as OpenAI.Responses.ResponseCreateParamsStreaming, { signal })
   const names = new Map<string, { index: number; name: string }>()
   const items: unknown[] = []
   let usage: ContextUsage | undefined
+  let finishReason: FinishReason | null = null
   let index = 0
   for await (const event of stream) {
     if (signal.aborted) break
+    if (event.type === "error") throw new Error(event.message || "Responses 请求失败")
+    if (event.type === "response.failed") throw new Error(event.response.error?.message || "Responses 请求失败")
+    if (event.type === "response.incomplete") {
+      finishReason = event.response.incomplete_details?.reason === "max_output_tokens" ? "length" : "other"
+      usage = readUsage(event.response.usage) ?? usage
+    }
     if (event.type === "response.output_text.delta") options.onDelta({ content: event.delta })
     if (event.type === "response.reasoning_text.delta" || event.type === "response.reasoning_summary_text.delta") {
       options.onDelta({ reasoning: event.delta })
@@ -343,18 +404,22 @@ async function streamResponses(options: Parameters<typeof streamProvider>[0], si
       const kind = event.item.type
       if (kind === "reasoning" || kind === "function_call" || kind === "message") items.push(event.item)
     }
-    if (event.type === "response.completed") usage = readUsage(event.response.usage) ?? usage
+    if (event.type === "response.completed") {
+      finishReason = "stop"
+      usage = readUsage(event.response.usage) ?? usage
+    }
   }
-  return { extra: items.length ? { responsesItems: items } : undefined, usage }
+  return { extra: items.length ? { responsesItems: items } : undefined, usage, finishReason }
 }
 
 async function streamAnthropic(options: Parameters<typeof streamProvider>[0], signal: AbortSignal) {
   const auth = keyAndFetch(options.provider, options.requestId)
   const client = new Anthropic({ apiKey: auth.apiKey, baseURL: providerBase(options.provider.baseUrl), fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
   const budget = options.thinking === "off" ? 0 : BUDGET[options.thinking]
+  const maxTokens = options.maxOutputTokens ? Math.max(options.maxOutputTokens, budget + 1) : budget + ANSWER_TOKENS
   const stream = client.messages.stream({
     model: options.modelId,
-    max_tokens: Math.max(budget + 1024, 2048),
+    max_tokens: maxTokens,
     system: options.messages.find((message) => message.role === "system")?.content,
     messages: anthropicMessages(options.messages),
     thinking: options.thinking === "off" ? { type: "disabled" } : { type: "enabled", budget_tokens: budget },
@@ -367,6 +432,7 @@ async function streamAnthropic(options: Parameters<typeof streamProvider>[0], si
   let signature = ""
   let redactedThinking = ""
   let usage: ContextUsage | undefined
+  let finishReason: FinishReason | null = null
   for await (const event of stream) {
     if (signal.aborted) break
     if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
@@ -378,6 +444,7 @@ async function streamAnthropic(options: Parameters<typeof streamProvider>[0], si
       const next = readUsage(event.usage)
       const cached = event.usage.cache_read_input_tokens
       usage = next ?? (usage && typeof cached === "number" ? { ...usage, cached } : usage)
+      finishReason = normalizeFinishReason(event.delta.stop_reason) ?? finishReason
     }
     if (event.type === "content_block_delta" && event.delta.type === "text_delta") options.onDelta({ content: event.delta.text })
     if (event.type === "content_block_delta" && event.delta.type === "thinking_delta") options.onDelta({ reasoning: event.delta.thinking })
@@ -389,6 +456,7 @@ async function streamAnthropic(options: Parameters<typeof streamProvider>[0], si
   return {
     extra: { signature: signature || undefined, redactedThinking: redactedThinking || undefined },
     usage,
+    finishReason,
   }
 }
 
@@ -406,6 +474,7 @@ async function streamGemini(options: Parameters<typeof streamProvider>[0], signa
       systemInstruction: options.messages.find((message) => message.role === "system")?.content,
       abortSignal: signal,
       thinkingConfig: options.thinking === "off" ? undefined : { thinkingLevel: level },
+      ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
       tools: [{
         functionDeclarations: AI_TOOLS.map((tool) => ({
           name: tool.function.name,
@@ -417,10 +486,12 @@ async function streamGemini(options: Parameters<typeof streamProvider>[0], signa
   })
   const parts: Array<Record<string, unknown>> = []
   let usage: ContextUsage | undefined
+  let finishReason: FinishReason | null = null
   let index = 0
   for await (const chunk of stream) {
     if (signal.aborted) break
-    for (const part of chunk.candidates?.[0]?.content?.parts || []) {
+    const candidate = chunk.candidates?.[0]
+    for (const part of candidate?.content?.parts || []) {
       if (part.functionCall?.name) {
         const id = part.functionCall.id || `call_${index}`
         const saved: Record<string, unknown> = {
@@ -451,6 +522,7 @@ async function streamGemini(options: Parameters<typeof streamProvider>[0], signa
     if (chunk.usageMetadata?.promptTokenCount != null) {
       usage = { input: chunk.usageMetadata.promptTokenCount, cached: chunk.usageMetadata.cachedContentTokenCount ?? 0 }
     }
+    finishReason = normalizeFinishReason(candidate?.finishReason) ?? finishReason
   }
-  return { extra: parts.length ? { geminiParts: parts } : undefined, usage }
+  return { extra: parts.length ? { geminiParts: parts } : undefined, usage, finishReason }
 }

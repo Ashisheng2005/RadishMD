@@ -29,6 +29,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["macros", "sync"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38.2"
@@ -43,4 +44,3 @@ objc2-web-kit = { version = "0.3.2", features = ["WKWebView", "WKPDFConfiguratio
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18.2"
 webkit2gtk = "2.0.2"
-

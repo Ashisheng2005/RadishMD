@@ -42,44 +42,89 @@ export function AiProviderDialog({
   const [busy, setBusy] = useState("")
   const [error, setError] = useState("")
   const vendor = CATALOG.find((item) => item.id === vendorId) || CATALOG[0]
+  const editing = Boolean(initial)
 
   useEffect(() => {
     if (!open) return
-    const builtin = CATALOG.find((item) => item.baseUrl === initial?.baseUrl)
-    setTab(initial && !builtin ? "custom" : "builtin")
-    setVendorId(builtin?.id || CATALOG[0].id)
+    const builtin = initial ? CATALOG.find((item) => item.envName === initial.envName) : undefined
+    const nextTab: Tab = initial && !builtin ? "custom" : "builtin"
+    const defaultVendor = builtin || CATALOG[0]
+    setTab(nextTab)
+    setVendorId(defaultVendor.id)
     setProviderId(initial?.id || "")
     setDisplayName(initial?.displayName || "")
-    setProtocol(initial?.protocol || builtin?.protocol || "openai-chat")
-    setBaseUrl(initial?.baseUrl || builtin?.baseUrl || CATALOG[0].baseUrl)
+    setProtocol(initial?.protocol || (nextTab === "builtin" ? defaultVendor.protocol : "openai-chat"))
+    setBaseUrl(initial?.baseUrl || (nextTab === "builtin" ? defaultVendor.baseUrl : ""))
     setApiKey(initial?.apiKey || "")
-    setEnvName(initial?.envName || builtin?.envName || "")
+    setEnvName(nextTab === "builtin" ? initial?.envName || defaultVendor.envName : "")
+    setEnvOk(false)
     setModels(initial?.models || [])
     setAvailable([])
     setPicked([])
     setDraft(null)
     setError("")
     setAdvanced(false)
+    setBusy("")
   }, [open, initial])
 
   useEffect(() => {
-    if (!envName) return
-    void envPresent(envName).then(setEnvOk)
-  }, [envName, open])
+    if (!open || tab !== "builtin" || !envName) {
+      setEnvOk(false)
+      return
+    }
+    let alive = true
+    void envPresent(envName).then((present) => {
+      if (alive) setEnvOk(present)
+    }).catch(() => {
+      if (alive) setEnvOk(false)
+    })
+    return () => {
+      alive = false
+    }
+  }, [envName, open, tab])
+
+  const selectTab = (next: Tab) => {
+    if (next === tab || editing) return
+    setError("")
+    setAvailable([])
+    setPicked([])
+    setDraft(null)
+    setModels([])
+    setAdvanced(false)
+    setBusy("")
+    setEnvOk(false)
+    if (next === "custom") {
+      setTab("custom")
+      setProviderId("")
+      setDisplayName("")
+      setProtocol("openai-chat")
+      setBaseUrl("")
+      setEnvName("")
+      return
+    }
+    const nextVendor = CATALOG.find((item) => item.id === vendorId) || CATALOG[0]
+    setTab("builtin")
+    setVendorId(nextVendor.id)
+    setDisplayName("")
+    setProtocol(nextVendor.protocol)
+    setBaseUrl(nextVendor.baseUrl)
+    setEnvName(nextVendor.envName)
+  }
 
   const fetchModels = async () => {
     setBusy("fetch")
     setError("")
+    const fallbackModelId = models[0]?.id || draft?.id || (tab === "builtin" ? vendor.models[0] : undefined)
     try {
       const ids = await listProviderModels({
         id: providerId || "draft",
         displayName,
         protocol,
-        baseUrl,
+        baseUrl: baseUrl.trim(),
         apiKey,
         envName: tab === "builtin" ? envName : undefined,
         models: [],
-      })
+      }, fallbackModelId)
       setAvailable(ids)
       setPicked([])
     } catch (caught) {
@@ -92,16 +137,21 @@ export function AiProviderDialog({
   const save = async () => {
     const id = (initial?.id || (tab === "custom" ? providerId : vendor.id)).trim()
     if (!/^[a-z][a-z0-9-]*$/.test(id)) {
-      setError("Provider ID 需以小写字母开头")
+      setError("Provider ID 需以小写字母开头，且只能包含小写字母、数字和连字符")
       return
     }
-    const host = baseUrl.toLowerCase()
-    const reasoning = protocol !== "openai-chat" || host.includes("deepseek") || host.includes("dashscope") || host.includes("aliyuncs")
-    const selected = picked.map((item) => catalogModel(item, reasoning))
+    const normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, "")
+    if (!normalizedBaseUrl) {
+      setError("请填写 API 地址")
+      return
+    }
+    const host = normalizedBaseUrl.toLowerCase()
+    const defaultReasoning = protocol !== "openai-chat" || host.includes("deepseek") || host.includes("dashscope") || host.includes("aliyuncs")
+    const selected = picked.map((item) => catalogModel(item, defaultReasoning))
     const nextModels = [...models, ...selected.filter((item) => !models.some((saved) => saved.id === item.id))]
     if (!nextModels.length && tab === "builtin") {
       vendor.models.forEach((item) => {
-        if (!nextModels.some((saved) => saved.id === item)) nextModels.push(catalogModel(item))
+        if (!nextModels.some((saved) => saved.id === item)) nextModels.push(catalogModel(item, defaultReasoning))
       })
     }
     if (!nextModels.length) {
@@ -112,9 +162,9 @@ export function AiProviderDialog({
     try {
       await onSave({
         id,
-        displayName: displayName || vendor.label,
+        displayName: displayName.trim() || (tab === "builtin" ? vendor.label : id),
         protocol,
-        baseUrl: baseUrl.trim().replace(/\/+$/, ""),
+        baseUrl: normalizedBaseUrl,
         apiKey,
         envName: tab === "builtin" ? envName : undefined,
         models: nextModels.filter((item) => item.id),
@@ -133,9 +183,18 @@ export function AiProviderDialog({
         <DialogHeader>
           <DialogTitle>{initial ? "编辑提供商" : "添加提供商"}</DialogTitle>
         </DialogHeader>
-        <div className="flex gap-2">
+        <div className="flex gap-2" role="tablist" aria-label="提供商类型">
           {(["builtin", "custom"] as const).map((item) => (
-            <Button key={item} type="button" size="sm" variant={tab === item ? "secondary" : "ghost"} onClick={() => setTab(item)}>
+            <Button
+              key={item}
+              type="button"
+              role="tab"
+              aria-selected={tab === item}
+              size="sm"
+              variant={tab === item ? "secondary" : "ghost"}
+              disabled={editing && tab !== item}
+              onClick={() => selectTab(item)}
+            >
               {item === "builtin" ? "第三方模型提供商" : "自定义模型 API"}
             </Button>
           ))}
@@ -154,10 +213,12 @@ export function AiProviderDialog({
               setBaseUrl(next.baseUrl)
               setProtocol(next.protocol)
               setEnvName(next.envName)
+              setEnvOk(false)
               setDisplayName(next.label)
               setModels([])
               setAvailable([])
               setPicked([])
+              setError("")
             }}>
               {CATALOG.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
@@ -166,7 +227,7 @@ export function AiProviderDialog({
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-sm">
               Provider ID
-              <Input value={providerId} placeholder="acme-gateway" onChange={(event) => setProviderId(event.target.value)} />
+              <Input value={providerId} disabled={editing} placeholder="acme-gateway" onChange={(event) => setProviderId(event.target.value)} />
               <span className="block text-xs text-muted-foreground">以小写字母开头，用于标识该提供商。</span>
             </label>
             <label className="space-y-1 text-sm">
@@ -191,12 +252,24 @@ export function AiProviderDialog({
         )}
         <label className="block space-y-1 text-sm">
           API 密钥
-          <Input type="password" value={apiKey} autoComplete="off" placeholder={envName ? `留空使用环境变量（${envName}）` : "输入 API 密钥"} onChange={(event) => setApiKey(event.target.value)} />
+          <Input
+            type="password"
+            value={apiKey}
+            autoComplete="off"
+            placeholder={tab === "builtin" && envName ? `留空使用环境变量（${envName}）` : "输入 API 密钥"}
+            onChange={(event) => setApiKey(event.target.value)}
+          />
         </label>
         {tab === "builtin" && !apiKey && !envOk && envName && <p className="text-xs text-amber-500">未检测到环境变量。请填写 API 密钥，或设置环境变量 {envName}。</p>}
         <div className="flex items-center justify-between">
           <span className="text-sm">模型</span>
-          <Button type="button" size="sm" variant="outline" disabled={!baseUrl || (!apiKey && !envOk) || busy === "fetch"} onClick={() => void fetchModels()}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!baseUrl.trim() || (tab === "builtin" ? !apiKey && !envOk : !apiKey) || busy === "fetch"}
+            onClick={() => void fetchModels()}
+          >
             {busy === "fetch" ? "获取中" : "获取可用模型"}
           </Button>
         </div>
@@ -214,7 +287,11 @@ export function AiProviderDialog({
             ))}
           </div>
         )}
-        {!models.length && !available.length && <p className="rounded-md border border-dashed px-3 py-4 text-xs text-muted-foreground">正在使用内置目录的全部模型；挑选或添加模型后，只提供列表中的模型。</p>}
+        {tab === "builtin" && !models.length && (
+          <p className="rounded-md border border-dashed px-3 py-4 text-xs text-muted-foreground">
+            正在使用内置目录的全部模型；挑选或添加模型后，只提供列表中的模型。
+          </p>
+        )}
         {models.map((model, index) => (
           <div key={`${model.id}-${index}`} className="space-y-2 rounded-md border p-3">
             <div className="flex justify-end">

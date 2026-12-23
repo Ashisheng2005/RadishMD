@@ -57,7 +57,7 @@ export async function readDocument(args: { path?: string; start_line?: number; e
   const start = Math.min(Math.max(lines.length, 1), Math.max(1, Math.floor(args.start_line || 1)))
   const requestedEnd = Math.floor(args.end_line || start + MAX_LINES - 1)
   let end = Math.min(lines.length, Math.max(start, requestedEnd))
-  let truncated = end < Math.min(lines.length, Math.max(start, requestedEnd))
+  let truncated = false
   if (end - start + 1 > MAX_LINES) {
     end = start + MAX_LINES - 1
     truncated = true
@@ -68,12 +68,17 @@ export async function readDocument(args: { path?: string; start_line?: number; e
   let last = start - 1
   for (let line = start; line <= end; line += 1) {
     const row = `${line}| ${lines[line - 1]}`
-    if (chars + row.length > MAX_CHARS && numbered.length > 0) {
+    const separator = numbered.length > 0 ? 1 : 0
+    if (chars + separator + row.length > MAX_CHARS) {
+      if (numbered.length === 0) {
+        numbered.push(row.slice(0, MAX_CHARS))
+        last = line
+      }
       truncated = true
       break
     }
     numbered.push(row)
-    chars += row.length
+    chars += separator + row.length
     last = line
   }
 

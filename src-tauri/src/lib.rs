@@ -1019,8 +1019,6 @@ pub fn run() {
             export_pdf::export_pdf,
             ai::load_ai_config,
             ai::save_ai_config,
-            ai::ai_probe_provider,
-            ai::ai_chat_stream,
             ai::ai_chat_cancel,
             ai::ai_http_stream,
             ai::ai_env_present,

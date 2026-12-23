@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { loadAiConfig, saveAiConfig } from "@/lib/ai/config"
 import { probeProvider } from "@/lib/ai/protocols"
@@ -28,14 +29,16 @@ export function AiSettings() {
   }, [])
 
   const persist = async (next: AiConfig) => {
-    setConfig(next)
     await saveAiConfig(next)
+    setConfig(next)
     window.dispatchEvent(new Event("radishmd-ai-config"))
   }
 
   const saveProvider = async (provider: AiProvider) => {
     if (!config) return
-    const providers = config.providers.some((item) => item.id === provider.id)
+    const exists = config.providers.some((item) => item.id === provider.id)
+    if (!editing && exists) throw new Error(`提供商 ID「${provider.id}」已存在，请更换 ID`)
+    const providers = exists
       ? config.providers.map((item) => item.id === provider.id ? provider : item)
       : [...config.providers, provider]
     const activeModelId = config.activeModelId && providers.some((item) => item.models.some((model) => modelKey(item.id, model.id) === config.activeModelId))
@@ -50,7 +53,11 @@ export function AiSettings() {
     const activeModelId = providers.some((item) => item.models.some((model) => modelKey(item.id, model.id) === config.activeModelId))
       ? config.activeModelId
       : providers[0]?.models[0] ? modelKey(providers[0].id, providers[0].models[0].id) : null
-    await persist({ version: 2, activeModelId, providers })
+    try {
+      await persist({ version: 2, activeModelId, providers })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "保存模型配置失败")
+    }
   }
 
   const testProvider = async (provider: AiProvider) => {

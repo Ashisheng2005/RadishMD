@@ -11,7 +11,7 @@ import { deleteChat, listChats, loadChat, saveChat, type ChatSummary } from "@/l
 import { captureSelection, userMessageContent } from "@/lib/ai/selection"
 import { renderMathInHtml } from "@/components/editor/markdown-renderer"
 import { renderMarkdownToHtml } from "@/lib/markdown-render"
-import { isTauriRuntime } from "@/lib/runtime"
+import { isTauriRuntime, openExternalTarget } from "@/lib/runtime"
 import { chipLabel, findActiveModel, modelKey, THINKING_LEVELS, type AiConfig, type ContextUsage, type SelectionChip, type ThinkingLevel } from "@/lib/ai/types"
 
 interface ChatBubble {
@@ -73,7 +73,19 @@ function UsageRow({ usage, limit }: { usage: ContextUsage | null; limit: number 
 
 function AssistantBody({ id, text }: { id: string; text: string }) {
   const html = text ? renderMathInHtml(renderMarkdownToHtml(text)) : ""
-  return <div id={`ai-body-${id}`} dangerouslySetInnerHTML={{ __html: html }} />
+  return (
+    <div
+      id={`ai-body-${id}`}
+      onClick={(event) => {
+        const link = (event.target as HTMLElement | null)?.closest("a[href]") as HTMLAnchorElement | null
+        if (!link) return
+        event.preventDefault()
+        const target = link.getAttribute("href")
+        if (target && /^(https?:|mailto:)/i.test(target)) void openExternalTarget(target)
+      }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  )
 }
 
 export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: number; onWidthChange: (width: number) => void; onOpenSettings: () => void }) {
@@ -149,7 +161,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     if (current.activeModelId !== modelKey) {
       const next = { ...current, activeModelId: modelKey }
       setConfig(next)
-      void saveAiConfig(next)
+      void saveAiConfig(next).catch((error) => toast.error(error instanceof Error ? error.message : "保存模型选择失败"))
     }
     if (!found.model.reasoning) setThinking("off")
   }
@@ -166,6 +178,18 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     applySavedModel(savedModelKey.current, config)
   }, [config])
 
+  const activeKey = active ? modelKey(active.provider.id, active.model.id) : ""
+  const activeReasoning = active?.model.reasoning ?? false
+  useEffect(() => {
+    if (active && !active.model.reasoning) setThinking("off")
+  }, [activeKey, activeReasoning])
+
+  useEffect(() => () => {
+    cancelledRef.current = true
+    stopRef.current?.()
+    if (requestRef.current) void cancelChat(requestRef.current).catch(() => undefined)
+  }, [])
+
   useEffect(() => {
     for (const message of messages) {
       if (message.role !== "assistant" || !message.text || anchored.current.has(message.id)) continue
@@ -178,7 +202,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     if (!config) return
     const next = { ...config, activeModelId: id }
     setConfig(next)
-    void saveAiConfig(next)
+    void saveAiConfig(next).catch((error) => toast.error(error instanceof Error ? error.message : "保存模型选择失败"))
     const picked = findActiveModel(next)
     if (picked && !picked.model.reasoning) setThinking("off")
     savedModelKey.current = id
@@ -206,6 +230,8 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     setChip(null)
     rememberUsage(null)
     setModelMissing(false)
+    setThinking("off")
+    setOpenReasoning({})
     setView("chat")
   }
 
@@ -227,6 +253,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
       chipRef.current = null
       setChip(null)
       setThinking(asThinking(record.thinking))
+      setOpenReasoning({})
       rememberUsage(record.usageInput == null ? null : { input: record.usageInput, cached: record.usageCached ?? 0 })
       applySavedModel(record.modelKey)
       setView("chat")
@@ -257,7 +284,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
   const stop = () => {
     cancelledRef.current = true
     stopRef.current?.()
-    if (requestRef.current) void cancelChat(requestRef.current)
+    if (requestRef.current) void cancelChat(requestRef.current).catch(() => undefined)
   }
 
   const send = async () => {
@@ -285,6 +312,10 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     const level = active.model.reasoning ? thinking : "off"
     const history = [...historyRef.current, { role: "user" as const, content: userMessageContent(typed, quote) }]
     historyRef.current = history
+    let requestStarted = false
+    let failed = false
+    let hasOutput = false
+    let completed = false
     try {
       historyRef.current = await runConversation({
         provider: active.provider,
@@ -294,10 +325,13 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
         stopped,
         isStopped: () => cancelledRef.current,
         onRequest: (requestId) => {
+          requestStarted = true
           requestRef.current = requestId
         },
         onUsage: rememberUsage,
         onDelta: (delta) => {
+          if (delta.content || delta.reasoning || delta.note) hasOutput = true
+          if (delta.error) failed = true
           commitMessages((current) => current.map((item) => {
             if (item.id !== assistantId) return item
             return {
@@ -310,15 +344,15 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
           }))
         },
       })
+      completed = true
     } catch (error) {
+      failed = true
       const message = error instanceof Error ? error.message : "请求失败"
       commitMessages((current) => current.map((item) => item.id === assistantId ? { ...item, error: message } : item))
-      const shown = messagesRef.current.find((item) => item.id === assistantId)
-      if (shown?.text) historyRef.current = [...history, { role: "assistant", content: shown.text }]
     } finally {
       stopRef.current = null
       requestRef.current = ""
-      if (desktop && messagesRef.current.some((item) => item.role === "user")) {
+      if (desktop && requestStarted && ((completed && !failed) || hasOutput)) {
         const id = conversationIdRef.current || crypto.randomUUID()
         conversationIdRef.current = id
         if (!titleRef.current) titleRef.current = chatTitle(messagesRef.current)
@@ -334,9 +368,13 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
         }
         try {
           await saveChat(record)
-          await refreshList()
         } catch (error) {
           toast.error(error instanceof Error ? error.message : "保存对话失败")
+        }
+        try {
+          await refreshList()
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : "刷新对话列表失败")
         }
       }
       setBusy(false)
@@ -443,6 +481,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
             className="min-h-16 w-full resize-none bg-transparent px-1 py-1 text-sm outline-none"
             onKeyDown={(event) => {
               if (event.key !== "Enter") return
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return
               event.stopPropagation()
               if (event.ctrlKey && event.shiftKey) {
                 event.preventDefault()

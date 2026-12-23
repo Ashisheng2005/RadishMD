@@ -95,7 +95,7 @@ export function SettingsDialog({
               )}
               {section === "models" && (
                 <>
-                  <SectionHeading title="模型" description="OpenAI 兼容接口。可保存多条并测试连接。" />
+                  <SectionHeading title="模型" description="支持 OpenAI、Anthropic、Gemini 协议，可保存多个提供商并测试连接。" />
                   <AiSettings />
                 </>
               )}
