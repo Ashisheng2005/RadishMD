@@ -9,9 +9,20 @@ import katex from "katex"
 import "katex/dist/katex.min.css"
 import mermaid from "mermaid"
 
-const CHUNK_RENDER_BATCH_SIZE = 40
-const CHUNK_RENDER_FRAME_DELAY = 16
+const CHUNK_RENDER_MAX_BATCH = 20
+const CHUNK_RENDER_BUDGET_MS = 6
+const CHUNK_RENDER_YIELD_MS = 8
 const MERMAID_ROOT_MARGIN = "600px 0px"
+
+type MarkdownRenderPatchChunk = {
+  key: string
+  sourceLine: number
+  html?: string
+}
+
+type MarkdownRenderWorkerMessage =
+  | { type: "ready" }
+  | { type: "patch"; requestId: number; chunks: MarkdownRenderPatchChunk[] }
 
 function escapeHtml(value: string) {
   return value
@@ -168,6 +179,8 @@ type DisplayChunkCacheEntry = {
   sourceHtml: string
   baseFilePath: string | null
   processedHtml: string
+  sourceLine: number
+  chunk: MarkdownRenderChunk
 }
 
 const PreviewChunk = memo(function PreviewChunk({ html, sourceLine }: { html: string; sourceLine: number }) {
@@ -194,6 +207,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
   const renderDebounceTimerRef = useRef<number | null>(null)
   const chunkRenderTimerRef = useRef<number | null>(null)
   const chunkRenderTokenRef = useRef(0)
+  const forceFullRequestIdRef = useRef(0)
   const displayChunkCacheRef = useRef(new Map<string, DisplayChunkCacheEntry>())
   const latestRenderInputRef = useRef<{ requestId: number; content: string; activeFilePath: string | null; activeFileId: string | null }>({
     requestId: 0,
@@ -262,7 +276,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
   }, [renderedChunks])
 
   const enqueueChunkRender = useCallback(
-    (requestId: number, chunks: MarkdownRenderChunk[]) => {
+    (requestId: number, chunks: MarkdownRenderPatchChunk[]) => {
       const { activeFilePath: baseFilePath, activeFileId: renderFileId } = latestRenderInputRef.current
       const token = chunkRenderTokenRef.current + 1
       chunkRenderTokenRef.current = token
@@ -272,38 +286,70 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
         chunkRenderTimerRef.current = null
       }
 
-      let nextIndex = 0
-      const nextChunks: MarkdownRenderChunk[] = []
-      const nextCache = new Map<string, DisplayChunkCacheEntry>()
+      let needsFull = false
+      const prepared = chunks.map((item) => {
+        const cached = displayChunkCacheRef.current.get(item.key)
+        if (item.html === undefined) {
+          if (!cached || cached.baseFilePath !== baseFilePath) {
+            needsFull = true
+            return null
+          }
+          return { item, html: item.html, dirty: false }
+        }
+        if (cached && cached.sourceHtml === item.html && cached.baseFilePath === baseFilePath) {
+          return { item, html: item.html, dirty: false }
+        }
+        return { item, html: item.html, dirty: true }
+      })
 
-      const renderNextBatch = () => {
+      if (needsFull) {
+        // A superseded request can leave the main-thread display cache behind the
+        // worker's last chunk map. Ask once for a full payload instead of guessing.
+        if (forceFullRequestIdRef.current !== requestId && workerRef.current) {
+          forceFullRequestIdRef.current = requestId
+          const input = latestRenderInputRef.current
+          workerRef.current.postMessage({
+            type: "render",
+            requestId,
+            content: input.content,
+            activeFilePath: input.activeFilePath,
+            activeFileId: input.activeFileId,
+            forceFull: true,
+          })
+        }
+        return
+      }
+
+      const dirtyIndices: number[] = []
+      prepared.forEach((entry, index) => {
+        if (entry?.dirty) dirtyIndices.push(index)
+      })
+      let dirtyCursor = 0
+
+      const finalize = () => {
         if (token !== chunkRenderTokenRef.current || requestId !== renderRequestIdRef.current ||
           useEditorStore.getState().activeFileId !== renderFileId) {
           return
         }
 
-        const batch = chunks.slice(nextIndex, nextIndex + CHUNK_RENDER_BATCH_SIZE)
-        nextIndex += batch.length
-        for (const chunk of batch) {
-          let cached = displayChunkCacheRef.current.get(chunk.key)
-          if (!cached || cached.sourceHtml !== chunk.html || cached.baseFilePath !== baseFilePath) {
-            cached = {
-              sourceHtml: chunk.html,
-              baseFilePath,
-              processedHtml: processDisplayChunks([chunk], baseFilePath)[0].html,
-            }
+        const keepKeys = new Set<string>()
+        const nextChunks: MarkdownRenderChunk[] = []
+        for (const item of chunks) {
+          keepKeys.add(item.key)
+          const cached = displayChunkCacheRef.current.get(item.key)
+          if (!cached || cached.baseFilePath !== baseFilePath) continue
+          if (cached.sourceLine === item.sourceLine) {
+            nextChunks.push(cached.chunk)
+            continue
           }
-          nextCache.set(chunk.key, cached)
-          nextChunks.push({ ...chunk, html: cached.processedHtml })
+          const chunk = { key: item.key, html: cached.processedHtml, sourceLine: item.sourceLine }
+          displayChunkCacheRef.current.set(item.key, { ...cached, sourceLine: item.sourceLine, chunk })
+          nextChunks.push(chunk)
+        }
+        for (const key of Array.from(displayChunkCacheRef.current.keys())) {
+          if (!keepKeys.has(key)) displayChunkCacheRef.current.delete(key)
         }
 
-        if (nextIndex < chunks.length) {
-          chunkRenderTimerRef.current = window.setTimeout(renderNextBatch, CHUNK_RENDER_FRAME_DELAY)
-          return
-        }
-
-        chunkRenderTimerRef.current = null
-        displayChunkCacheRef.current = nextCache
         startTransition(() => {
           setRenderedChunks((previousChunks) => (
             token === chunkRenderTokenRef.current && requestId === renderRequestIdRef.current &&
@@ -311,6 +357,47 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
           ))
         })
         setIsRendering(false)
+      }
+
+      const renderNextBatch = () => {
+        if (token !== chunkRenderTokenRef.current || requestId !== renderRequestIdRef.current ||
+          useEditorStore.getState().activeFileId !== renderFileId) {
+          return
+        }
+
+        const startedAt = performance.now()
+        let processed = 0
+        while (dirtyCursor < dirtyIndices.length) {
+          const index = dirtyIndices[dirtyCursor]
+          dirtyCursor += 1
+          const entry = prepared[index]
+          if (!entry || entry.html === undefined) continue
+          const item = entry.item
+          const processedChunk = processDisplayChunks([{
+            key: item.key,
+            html: entry.html,
+            sourceLine: item.sourceLine,
+          }], baseFilePath)[0]
+          displayChunkCacheRef.current.set(item.key, {
+            sourceHtml: entry.html,
+            baseFilePath,
+            processedHtml: processedChunk.html,
+            sourceLine: item.sourceLine,
+            chunk: { key: item.key, html: processedChunk.html, sourceLine: item.sourceLine },
+          })
+          processed += 1
+          if (processed >= CHUNK_RENDER_MAX_BATCH || performance.now() - startedAt >= CHUNK_RENDER_BUDGET_MS) {
+            break
+          }
+        }
+
+        if (dirtyCursor < dirtyIndices.length) {
+          chunkRenderTimerRef.current = window.setTimeout(renderNextBatch, CHUNK_RENDER_YIELD_MS)
+          return
+        }
+
+        chunkRenderTimerRef.current = null
+        finalize()
       }
 
       renderNextBatch()
@@ -326,7 +413,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
     workerRef.current = worker
 
     if (worker) {
-      worker.onmessage = (event: MessageEvent<{ type: string; requestId?: number; chunks?: MarkdownRenderChunk[] }>) => {
+      worker.onmessage = (event: MessageEvent<MarkdownRenderWorkerMessage>) => {
         const message = event.data
 
         if (message.type === "ready") {
@@ -334,7 +421,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
           return
         }
 
-        if (message.type === "chunks" && typeof message.requestId === "number") {
+        if (message.type === "patch" && typeof message.requestId === "number") {
           if (message.requestId !== renderRequestIdRef.current) {
             return
           }
@@ -397,9 +484,22 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
       renderDebounceTimerRef.current = null
       if (requestId !== renderRequestIdRef.current) return
       if (workerRef.current) {
-        workerRef.current.postMessage({ type: "render", requestId, content, activeFilePath })
+        workerRef.current.postMessage({
+          type: "render",
+          requestId,
+          content,
+          activeFilePath,
+          activeFileId,
+        })
       } else {
-        enqueueChunkRender(requestId, renderMarkdownToHtmlChunks(content, activeFilePath))
+        enqueueChunkRender(
+          requestId,
+          renderMarkdownToHtmlChunks(content, activeFilePath).map((chunk) => ({
+            key: chunk.key,
+            sourceLine: chunk.sourceLine,
+            html: chunk.html,
+          })),
+        )
       }
     }
     if (fileChanged) render()

@@ -68,7 +68,8 @@ export async function exportActiveFile() {
     return
   }
 
-  const current = useEditorStore.getState().findNodeById(file.id)
+  const latestStore = useEditorStore.getState()
+  const current = latestStore.findNodeById(file.id)
   if (!current || current.type !== "file") {
     toast.info("没有可另存的文件")
     return
@@ -77,7 +78,12 @@ export async function exportActiveFile() {
     toast.info("文件尚未加载完成")
     return
   }
-  const content = current.content ?? ""
+  const content = latestStore.activeFileId === current.id
+    ? latestStore.content
+    : (current.content ?? "")
+  if (latestStore.activeFileId === current.id) {
+    latestStore.flushActiveContent()
+  }
   let previewOpen = false
   try {
     if (extension === "txt" || extension === "md" || extension === "markdown") {

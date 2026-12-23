@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { invoke } from "@tauri-apps/api/core"
 import {
   FilePlus,
@@ -78,7 +79,14 @@ export function FileTreeContextMenu({ node, children }: FileTreeContextMenuProps
     removeNode,
     getUnsavedFilesUnderNode,
     saveFileById,
-  } = useEditorStore()
+  } = useEditorStore(useShallow((state) => ({
+    startCreating: state.startCreating,
+    startRenaming: state.startRenaming,
+    deleteNode: state.deleteNode,
+    removeNode: state.removeNode,
+    getUnsavedFilesUnderNode: state.getUnsavedFilesUnderNode,
+    saveFileById: state.saveFileById,
+  })))
 
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [deleteUnsavedDialogOpen, setDeleteUnsavedDialogOpen] = useState(false)

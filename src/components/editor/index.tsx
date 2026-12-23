@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { flushSync } from "react-dom"
+import { useShallow } from "zustand/react/shallow"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { toast } from "sonner"
@@ -42,7 +43,16 @@ export function Editor() {
     isSearchOpen,
     toggleSearch,
     closeSearch,
-  } = useEditorStore()
+  } = useEditorStore(useShallow((state) => ({
+    theme: state.theme,
+    toggleSidebar: state.toggleSidebar,
+    toggleOutline: state.toggleOutline,
+    saveFile: state.saveFile,
+    checkActiveFileForExternalChanges: state.checkActiveFileForExternalChanges,
+    isSearchOpen: state.isSearchOpen,
+    toggleSearch: state.toggleSearch,
+    closeSearch: state.closeSearch,
+  })))
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null)
   const [checkingForUpdate, setCheckingForUpdate] = useState(false)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)

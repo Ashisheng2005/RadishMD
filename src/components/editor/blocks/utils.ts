@@ -308,45 +308,84 @@ export function headingBodyRange(type: string, value: string, start: number, end
   }
 }
 
+const blockMarkdownCache = new WeakMap<Block, string>()
+
+export function serializeBlockMarkdown(block: Block): string {
+  const cached = blockMarkdownCache.get(block)
+  if (cached !== undefined) return cached
+
+  let markdown: string
+  switch (block.type) {
+    case "heading1":
+      markdown = `# ${block.content}`
+      break
+    case "heading2":
+      markdown = `## ${block.content}`
+      break
+    case "heading3":
+      markdown = `### ${block.content}`
+      break
+    case "heading4":
+      markdown = `#### ${block.content}`
+      break
+    case "heading5":
+      markdown = `##### ${block.content}`
+      break
+    case "heading6":
+      markdown = `###### ${block.content}`
+      break
+    case "code":
+      markdown = `\`\`\`${block.language || ""}\n${block.content}\n\`\`\``
+      break
+    case "mermaid":
+      markdown = `\`\`\`mermaid\n${block.content}\n\`\`\``
+      break
+    case "quote":
+      markdown = block.content.split("\n").map((line) => `> ${line}`).join("\n")
+      break
+    case "list":
+      markdown = `- ${block.content.replace(/\n/g, "\n  ")}`
+      break
+    case "ordered":
+      markdown = `1. ${block.content.replace(/\n/g, "\n   ")}`
+      break
+    case "task":
+      markdown = `- [${block.checked ? "x" : " "}] ${block.content}`
+      break
+    case "hr":
+      markdown = "---"
+      break
+    case "table":
+      markdown = block.content
+      break
+    default:
+      markdown = block.content.startsWith("$$MATH$$:")
+        ? `$$\n${block.content.slice(9)}\n$$`
+        : block.content
+      break
+  }
+
+  blockMarkdownCache.set(block, markdown)
+  return markdown
+}
+
+export function copyBlockMarkdownCache(source: Block, target: Block) {
+  const cached = blockMarkdownCache.get(source)
+  if (cached !== undefined) blockMarkdownCache.set(target, cached)
+}
+
+export function blockMarkdownLineCount(block: Block): number {
+  const markdown = serializeBlockMarkdown(block)
+  let lines = 1
+  for (let index = 0; index < markdown.length; index += 1) {
+    if (markdown.charCodeAt(index) === 10) lines += 1
+  }
+  return lines
+}
+
 export function blocksToMarkdown(blocks: Block[]): string {
   return blocks
-    .map((block) => {
-      switch (block.type) {
-        case "heading1":
-          return `# ${block.content}`
-        case "heading2":
-          return `## ${block.content}`
-        case "heading3":
-          return `### ${block.content}`
-        case "heading4":
-          return `#### ${block.content}`
-        case "heading5":
-          return `##### ${block.content}`
-        case "heading6":
-          return `###### ${block.content}`
-        case "code":
-          return `\`\`\`${block.language || ""}\n${block.content}\n\`\`\``
-        case "mermaid":
-          return `\`\`\`mermaid\n${block.content}\n\`\`\``
-        case "quote":
-          return block.content.split("\n").map((line) => `> ${line}`).join("\n")
-        case "list":
-          return `- ${block.content.replace(/\n/g, "\n  ")}`
-        case "ordered":
-          return `1. ${block.content.replace(/\n/g, "\n   ")}`
-        case "task":
-          return `- [${block.checked ? "x" : " "}] ${block.content}`
-        case "hr":
-          return "---"
-        case "table":
-          return block.content
-        default:
-          if (block.content.startsWith("$$MATH$$:")) {
-            return `$$\n${block.content.slice(9)}\n$$`
-          }
-          return block.content
-      }
-    })
+    .map(serializeBlockMarkdown)
     // Keep paragraph/table boundaries. Quotes already carry their own line prefix.
     .map((blockMarkdown, index) => (
       index === 0 ? blockMarkdown : `${blocks[index - 1].type === "quote" ? "\n" : "\n\n"}${blockMarkdown}`

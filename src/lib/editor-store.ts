@@ -92,6 +92,7 @@ interface EditorState {
   confirmDeleteMissingTab: () => void
   dismissMissingTabPrompt: () => void
   setContent: (content: string) => void
+  flushActiveContent: () => void
   setContentType: (type: "markdown" | "pdf") => void
   openSearch: () => void
   closeSearch: () => void
@@ -191,8 +192,23 @@ function canSaveText(node: FileNode) {
   return node.type === "file" && node.canSaveText !== false && getNodeKind(node) !== "pdf"
 }
 
+// Active edits keep their version outside the file tree so typing does not clone
+// the tree on every keystroke. The node is synced on pause, save, or file switch.
+const documentEditVersions = new Map<string, number>()
+
+function getDocumentEditVersion(id: string, node?: FileNode | null) {
+  const tracked = documentEditVersions.get(id)
+  if (tracked !== undefined) return tracked
+  return node ? (node.editVersion ?? 0) : 0
+}
+
+function setDocumentEditVersion(id: string, version: number) {
+  documentEditVersions.set(id, version)
+  return version
+}
+
 function getEditVersion(node: FileNode) {
-  return node.editVersion ?? 0
+  return getDocumentEditVersion(node.id, node)
 }
 
 function validateNodeName(name: string) {
@@ -251,6 +267,10 @@ function hasUnsavedDescendant(node: FileNode): boolean {
 }
 
 function debugEditorLog(label: string, details?: Record<string, unknown>) {
+  if (!import.meta.env.DEV) {
+    return
+  }
+
   if (details) {
     console.log(`[RadishMD][store] ${label}`, details)
     return
@@ -514,7 +534,57 @@ function mergeRefreshedChildren(existing: FileNode[] = [], incoming: FileNode[])
   return [...merged, ...preservedUnsaved]
 }
 
-export const useEditorStore = create<EditorState>((set, get) => ({
+export const useEditorStore = create<EditorState>((set, get) => {
+  let countsTimer: ReturnType<typeof setTimeout> | null = null
+  let contentFlushTimer: ReturnType<typeof setTimeout> | null = null
+
+  const scheduleCountsUpdate = () => {
+    if (countsTimer !== null) {
+      clearTimeout(countsTimer)
+    }
+    countsTimer = setTimeout(() => {
+      countsTimer = null
+      get().updateCounts(get().content)
+    }, 300)
+  }
+
+  const flushActiveContent = () => {
+    if (contentFlushTimer !== null) {
+      clearTimeout(contentFlushTimer)
+      contentFlushTimer = null
+    }
+    const state = get()
+    const id = state.activeFileId
+    if (!id) return
+    const file = state.findNodeById(id)
+    if (!file || file.type !== "file") return
+    const version = getDocumentEditVersion(id, file)
+    if (file.content === state.content && (file.editVersion ?? 0) === version) return
+    set((current) => ({
+      files: updateFileInNodes(current.files, id, (node) => ({
+        ...node,
+        content: current.content,
+        editVersion: version,
+      })),
+    }))
+  }
+
+  const scheduleContentFlush = () => {
+    if (contentFlushTimer !== null) {
+      clearTimeout(contentFlushTimer)
+    }
+    contentFlushTimer = setTimeout(() => {
+      contentFlushTimer = null
+      flushActiveContent()
+    }, 350)
+  }
+
+  const currentDocumentContent = (node: FileNode) => {
+    const state = get()
+    return state.activeFileId === node.id ? state.content : (node.content ?? "")
+  }
+
+  return {
   files: initialFiles,
   activeFileId: null,
   openFileIds: [],
@@ -556,6 +626,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   setActiveFile: async (id: string) => {
+    flushActiveContent()
     const file = get().findNodeById(id)
     if (file) {
       debugEditorLog("setActiveFile:start", {
@@ -753,6 +824,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!openFileIds.includes(id)) {
       return
     }
+    if (activeFileId === id) {
+      flushActiveContent()
+    }
 
     const removedIds = new Set([id])
     const nextOpenFileIds = openFileIds.filter((openId) => openId !== id)
@@ -808,18 +882,45 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   setContent: (content: string) => {
-    const { activeFileId } = get()
-
-    if (activeFileId) {
-      debugEditorLog("setContent:dirty", {
-        activeFileId,
-        contentLength: content.length,
-      })
-      get().updateFileContent(activeFileId, content, undefined, true)
+    const state = get()
+    const { activeFileId } = state
+    if (!activeFileId) {
+      set({ content })
+      scheduleCountsUpdate()
+      return
     }
 
-    set({ content })
-    get().updateCounts(content)
+    const file = state.findNodeById(activeFileId)
+    if (!file || file.type !== "file") {
+      set({ content })
+      scheduleCountsUpdate()
+      return
+    }
+
+    const nextVersion = setDocumentEditVersion(
+      activeFileId,
+      getDocumentEditVersion(activeFileId, file) + 1,
+    )
+
+    if (!file.isDirty) {
+      set((current) => ({
+        content,
+        files: updateFileInNodes(current.files, activeFileId, (node) => ({
+          ...node,
+          isDirty: true,
+          editVersion: nextVersion,
+        })),
+      }))
+    } else {
+      set({ content })
+    }
+
+    scheduleCountsUpdate()
+    scheduleContentFlush()
+  },
+
+  flushActiveContent: () => {
+    flushActiveContent()
   },
 
   setContentType: (type: "markdown" | "pdf") => set({ contentType: type }),
@@ -886,10 +987,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   updateCounts: (content: string) => {
     const charCount = content.length
-    const wordCount = content
-      .trim()
-      .split(/\s+/)
-      .filter((w) => w.length > 0).length
+    const trimmed = content.trim()
+    const wordCount = trimmed
+      ? trimmed.split(/\s+/).filter((w) => w.length > 0).length
+      : 0
+    const current = get()
+    if (current.charCount === charCount && current.wordCount === wordCount) return
     set({ wordCount, charCount })
   },
 
@@ -990,13 +1093,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
       const snapshot = await readFileSnapshot(file.filePath)
       set((state) => ({
-        files: updateFileInNodes(state.files, id, (node) => ({
-          ...node,
-          content: snapshot.content,
-          sourceModified: snapshot.modified,
-          isDirty: false,
-          hasExternalChanges: false,
-        })),
+        files: updateFileInNodes(state.files, id, (node) => {
+          const currentVersion = getDocumentEditVersion(id, node)
+          const nextVersion = snapshot.content === node.content ? currentVersion : currentVersion + 1
+          setDocumentEditVersion(id, nextVersion)
+          return {
+            ...node,
+            content: snapshot.content,
+            sourceModified: snapshot.modified,
+            isDirty: false,
+            hasExternalChanges: false,
+            editVersion: nextVersion,
+          }
+        }),
       }))
 
       if (get().activeFileId === id) {
@@ -1108,13 +1217,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       isDirty,
     })
     set((state) => ({
-      files: updateFileInNodes(state.files, id, (node) => ({
-        ...node,
-        content,
-        ...(sourceModified !== undefined ? { sourceModified } : {}),
-        ...(isDirty !== undefined ? { isDirty } : {}),
-        editVersion: content === node.content ? getEditVersion(node) : getEditVersion(node) + 1,
-      })),
+      files: updateFileInNodes(state.files, id, (node) => {
+        const currentVersion = getDocumentEditVersion(id, node)
+        const nextVersion = content === node.content ? currentVersion : currentVersion + 1
+        setDocumentEditVersion(id, nextVersion)
+        return {
+          ...node,
+          content,
+          ...(sourceModified !== undefined ? { sourceModified } : {}),
+          ...(isDirty !== undefined ? { isDirty } : {}),
+          editVersion: nextVersion,
+        }
+      }),
     }))
   },
 
@@ -1198,6 +1312,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             editVersion: 0,
             savedVersion: newPath ? 0 : -1,
           }),
+    }
+
+    if (creatingType === "file") {
+      flushActiveContent()
     }
 
     if (creatingParentId) {
@@ -1387,6 +1505,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
 
     const removedIds = new Set(collectFiles(node).map((file) => file.id))
+    if (node.type === "file") removedIds.add(node.id)
+    removedIds.forEach((removedId) => documentEditVersions.delete(removedId))
+    if (activeFileId && removedIds.has(activeFileId)) {
+      documentEditVersions.delete(activeFileId)
+    }
 
     const removeFromNodes = (nodes: FileNode[]): FileNode[] => {
       return nodes
@@ -1509,6 +1632,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
 
     const id = activeFileId
+    flushActiveContent()
     try {
       await enqueueDocumentSave(id, async () => {
         const current = get().findNodeById(id)
@@ -1518,7 +1642,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
         const path = current.filePath
         const capturedVersion = getEditVersion(current)
-        const capturedContent = current.content ?? ""
+        const capturedContent = currentDocumentContent(current)
         suppressExternalChangeChecks(path)
         debugEditorLog("saveFile:start", {
           id,
@@ -1587,6 +1711,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       toast.error(`另存失败: 文件已在编辑器中打开: ${existingTarget.name}`)
       return false
     }
+    flushActiveContent()
     try {
       await enqueueDocumentSave(id, async () => {
         const current = get().findNodeById(id)
@@ -1595,7 +1720,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         }
 
         const capturedVersion = getEditVersion(current)
-        const capturedContent = current.content ?? ""
+        const capturedContent = currentDocumentContent(current)
         suppressExternalChangeChecks(normalizedSelected)
         const snapshot = await invoke<FileSnapshot>("write_file_atomic", {
           path: normalizedSelected,
@@ -1651,6 +1776,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         toast.error(`保存失败: 文件已在编辑器中打开: ${existingTarget.name}`)
         return false
       }
+      if (get().activeFileId === id) flushActiveContent()
       try {
         await enqueueDocumentSave(id, async () => {
           const current = get().findNodeById(id)
@@ -1659,7 +1785,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           }
 
           const capturedVersion = getEditVersion(current)
-          const capturedContent = current.content ?? ""
+          const capturedContent = currentDocumentContent(current)
           suppressExternalChangeChecks(normalizedSelected)
           const snapshot = await invoke<FileSnapshot>("write_file_atomic", {
             path: normalizedSelected,
@@ -1699,6 +1825,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }
     }
 
+    if (get().activeFileId === id) flushActiveContent()
     try {
       await enqueueDocumentSave(id, async () => {
         const current = get().findNodeById(id)
@@ -1708,7 +1835,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
         const currentPath = current.filePath
         const capturedVersion = getEditVersion(current)
-        const capturedContent = current.content ?? ""
+        const capturedContent = currentDocumentContent(current)
         suppressExternalChangeChecks(currentPath)
         const snapshot = await invoke<FileSnapshot>("write_file_atomic", {
           path: currentPath,
@@ -1746,6 +1873,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
   openFileFromPath: async (filePath: string, options: { activate?: boolean } = {}) => {
     try {
+      flushActiveContent()
       const normalizedFilePath = normalizeFilePath(filePath)
       debugEditorLog("openFileFromPath:start", { filePath: normalizedFilePath, files: summarizeFiles(get().files) })
 
@@ -1876,6 +2004,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (!node) return []
     return collectFiles(node).filter((file) => file.isNew || file.isDirty)
   },
-}))
+  }
+})
 
 

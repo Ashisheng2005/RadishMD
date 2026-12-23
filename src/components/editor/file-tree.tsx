@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from "react"
+import { memo, useState, useEffect, useRef } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { ChevronRight, File, Folder, FolderOpen, Loader2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { FileNode, useEditorStore } from "@/lib/editor-store"
@@ -169,7 +170,7 @@ function filterNodes(nodes: FileNode[], query: string): FileNode[] {
   }, [])
 }
 
-function FileTreeItem({
+const FileTreeItem = memo(function FileTreeItem({
   node,
   depth = 0,
   filter = "",
@@ -191,7 +192,20 @@ function FileTreeItem({
     creatingParentId,
     confirmCreate,
     cancelCreate,
-  } = useEditorStore()
+  } = useEditorStore(useShallow((state) => ({
+    activeFileId: state.activeFileId,
+    setActiveFile: state.setActiveFile,
+    toggleFolder: state.toggleFolder,
+    moveNode: state.moveNode,
+    saveFileById: state.saveFileById,
+    renamingNodeId: state.renamingNodeId,
+    confirmRename: state.confirmRename,
+    cancelRename: state.cancelRename,
+    creatingType: state.creatingType,
+    creatingParentId: state.creatingParentId,
+    confirmCreate: state.confirmCreate,
+    cancelCreate: state.cancelCreate,
+  })))
   const [isDragOver, setIsDragOver] = useState(false)
   const isActive = node.id === activeFileId
   const isRenaming = renamingNodeId === node.id
@@ -365,10 +379,16 @@ function FileTreeItem({
       </div>
     </FileTreeContextMenu>
   )
-}
+})
 
 export function FileTree({ filter = "" }: { filter?: string }) {
-  const { files, creatingType, creatingParentId, confirmCreate, cancelCreate } = useEditorStore()
+  const { files, creatingType, creatingParentId, confirmCreate, cancelCreate } = useEditorStore(useShallow((state) => ({
+    files: state.files,
+    creatingType: state.creatingType,
+    creatingParentId: state.creatingParentId,
+    confirmCreate: state.confirmCreate,
+    cancelCreate: state.cancelCreate,
+  })))
   const visibleFiles = filterNodes(files, filter)
 
   return (

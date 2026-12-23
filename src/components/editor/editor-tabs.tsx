@@ -2,10 +2,22 @@ import { useCallback, useEffect, useState } from "react"
 import { ChevronLeft, ChevronRight, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import type { FileNode } from "@/lib/editor-store"
 import { useEditorStore } from "@/lib/editor-store"
 import { CloseConfirmDialog } from "./close-confirm-dialog"
 
 const VISIBLE_TAB_COUNT = 5
+
+function findFileInTree(nodes: FileNode[], id: string): FileNode | null {
+  for (const node of nodes) {
+    if (node.id === id) return node
+    if (node.children) {
+      const found = findFileInTree(node.children, id)
+      if (found) return found
+    }
+  }
+  return null
+}
 
 function isEditableTarget(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) {
@@ -18,7 +30,7 @@ function isEditableTarget(target: EventTarget | null) {
 export function EditorTabs() {
   const openFileIds = useEditorStore((state) => state.openFileIds)
   const activeFileId = useEditorStore((state) => state.activeFileId)
-  const findNodeById = useEditorStore((state) => state.findNodeById)
+  const files = useEditorStore((state) => state.files)
   const setActiveFile = useEditorStore((state) => state.setActiveFile)
   const closeOpenFile = useEditorStore((state) => state.closeOpenFile)
   const saveFileById = useEditorStore((state) => state.saveFileById)
@@ -48,7 +60,7 @@ export function EditorTabs() {
   }
 
   const visibleIds = openFileIds.slice(windowStart, windowStart + VISIBLE_TAB_COUNT)
-  const pendingFile = pendingCloseId ? findNodeById(pendingCloseId) : null
+  const pendingFile = pendingCloseId ? findFileInTree(files, pendingCloseId) : null
 
   const pageTabs = useCallback((delta: number) => {
     setWindowStart((start) => Math.min(maxStart, Math.max(0, start + delta)))
@@ -75,7 +87,7 @@ export function EditorTabs() {
   }, [canPage, pageTabs])
 
   const requestClose = (id: string) => {
-    const file = findNodeById(id)
+    const file = findFileInTree(files, id)
     if (file?.type === "file" && (file.isDirty || file.isNew)) {
       setPendingCloseId(id)
       return
@@ -115,7 +127,7 @@ export function EditorTabs() {
       )}
       <div className="flex min-w-0 shrink items-center justify-start gap-1 overflow-hidden" role="tablist">
         {visibleIds.map((id) => {
-          const file = findNodeById(id)
+          const file = findFileInTree(files, id)
           if (!file || file.type !== "file") {
             return null
           }

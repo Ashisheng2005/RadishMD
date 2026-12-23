@@ -1,12 +1,20 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useRef, useState } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { useEditorStore } from "@/lib/editor-store"
 import { openExternalTarget } from "@/lib/runtime"
 import { ImageLightbox } from "./image-lightbox"
 import { Toolbar, type FormatType } from "./toolbar"
 import { Block } from "./blocks"
-import { parseMarkdownToBlocks, blocksToMarkdown, headingBodyRange, headingMarker } from "./blocks/utils"
+import {
+  parseMarkdownToBlocks,
+  blocksToMarkdown,
+  blockMarkdownLineCount,
+  copyBlockMarkdownCache,
+  headingBodyRange,
+  headingMarker,
+} from "./blocks/utils"
 import type { Block as BlockType } from "./blocks/types"
 import {
   applyTextInsertion,
@@ -18,18 +26,32 @@ import {
   type MarkdownInsertion,
 } from "@/lib/markdown-insert"
 
+const MemoizedToolbar = memo(Toolbar)
+
 function updateSourceLines(blocks: BlockType[]) {
   let sourceLine = 0
   return blocks.map((block) => {
-    const updated = block.sourceLine === sourceLine ? block : { ...block, sourceLine }
-    sourceLine += blocksToMarkdown([block]).split("\n").length + (block.type === "quote" ? 0 : 1)
+    const advance = blockMarkdownLineCount(block) + (block.type === "quote" ? 0 : 1)
+    if (block.sourceLine === sourceLine) {
+      sourceLine += advance
+      return block
+    }
+    const updated = { ...block, sourceLine }
+    copyBlockMarkdownCache(block, updated)
+    sourceLine += advance
     return updated
   })
 }
 
 export function WysiwygEditor() {
-  const { content, setContent, editMode, activeFileId, findNodeById, contentMargin } = useEditorStore()
-  const [blocks, setBlocks] = useState<BlockType[]>(() => parseMarkdownToBlocks(content))
+  const { setContent, editMode, activeFileId, contentMargin } = useEditorStore(useShallow((state) => ({
+    setContent: state.setContent,
+    editMode: state.editMode,
+    activeFileId: state.activeFileId,
+    contentMargin: state.contentMargin,
+  })))
+  const initialContentRef = useRef(useEditorStore.getState().content)
+  const [blocks, setBlocks] = useState<BlockType[]>(() => parseMarkdownToBlocks(initialContentRef.current))
   const [activeBlockId, setActiveBlockIdState] = useState<string | null>(null)
   const activeBlockIdRef = useRef<string | null>(null)
   const setActiveBlockId = useCallback((id: string | null) => {
@@ -40,20 +62,36 @@ export function WysiwygEditor() {
   const blocksRef = useRef(blocks)
   const blocksFileIdRef = useRef(activeFileId)
   const pendingInternalUpdateRef = useRef<{ content: string; fileId: string | null } | null>(null)
-  const activeFilePath = activeFileId ? findNodeById(activeFileId)?.filePath ?? null : null
+  const activeFilePath = useEditorStore((state) => {
+    if (!state.activeFileId) return null
+    return state.findNodeById(state.activeFileId)?.filePath ?? null
+  })
   const editorRef = useRef<HTMLDivElement>(null)
 
-  // Sync blocks when content changes externally
+  // Sync blocks when content changes externally, without subscribing this
+  // component to every content update triggered by its own edits.
   useEffect(() => {
-    const pending = pendingInternalUpdateRef.current
-    pendingInternalUpdateRef.current = null
-    if (pending?.fileId === activeFileId && pending.content === content) return
-    const nextBlocks = parseMarkdownToBlocks(content)
-    blocksRef.current = nextBlocks
-    blocksFileIdRef.current = activeFileId
-    setBlocks(nextBlocks)
-    setActiveBlockId(null)
-  }, [activeFileId, content, setActiveBlockId])
+    let lastContent = initialContentRef.current
+    let lastFileId = blocksFileIdRef.current
+
+    const syncFromStore = () => {
+      const state = useEditorStore.getState()
+      if (state.content === lastContent && state.activeFileId === lastFileId) return
+      lastContent = state.content
+      lastFileId = state.activeFileId
+      const pending = pendingInternalUpdateRef.current
+      pendingInternalUpdateRef.current = null
+      if (pending?.fileId === state.activeFileId && pending.content === state.content) return
+      const nextBlocks = parseMarkdownToBlocks(state.content)
+      blocksRef.current = nextBlocks
+      blocksFileIdRef.current = state.activeFileId
+      setBlocks(nextBlocks)
+      setActiveBlockId(null)
+    }
+
+    const unsubscribe = useEditorStore.subscribe(syncFromStore)
+    return unsubscribe
+  }, [setActiveBlockId])
 
   // Publish from the input event so an immediate save sees the latest buffer.
   const commitBlocks = useCallback((nextBlocks: BlockType[], requiresReparse = false) => {
@@ -72,9 +110,11 @@ export function WysiwygEditor() {
     }) : updatedBlocks
     blocksRef.current = displayBlocks
     setBlocks(displayBlocks)
-    pendingInternalUpdateRef.current = { content: nextContent, fileId }
     if (requiresReparse) setActiveBlockId(null)
-    if (nextContent !== useEditorStore.getState().content) setContent(nextContent)
+    if (nextContent !== useEditorStore.getState().content) {
+      pendingInternalUpdateRef.current = { content: nextContent, fileId }
+      setContent(nextContent)
+    }
   }, [setContent, setActiveBlockId])
 
   const updateBlock = useCallback((blockId: string, newContent: string) => {
@@ -582,7 +622,7 @@ export function WysiwygEditor() {
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
-      <Toolbar onFormat={handleFormatShortcut} />
+      <MemoizedToolbar onFormat={handleFormatShortcut} />
       <div
         ref={editorRef}
         className="flex-1 overflow-y-auto"

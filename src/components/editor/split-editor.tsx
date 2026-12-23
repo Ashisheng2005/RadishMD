@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, type ClipboardEvent } from "react"
+import { memo, useCallback, useEffect, useRef, type ClipboardEvent, type RefObject } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { useEditorStore } from "@/lib/editor-store"
 import { MarkdownRenderer } from "./markdown-renderer"
 import { Toolbar, FormatType } from "./toolbar"
@@ -13,14 +14,96 @@ import {
   toDocumentImagePath,
 } from "@/lib/markdown-insert"
 
+const MemoizedToolbar = memo(Toolbar)
+
+function SplitTextarea({
+  textareaRef,
+  splitViewMode,
+  onKeyDown,
+  onPaste,
+  onScroll,
+}: {
+  textareaRef: RefObject<HTMLTextAreaElement | null>
+  splitViewMode: "split" | "editor" | "render"
+  onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void
+  onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void
+  onScroll: () => void
+}) {
+  const content = useEditorStore((state) => state.content)
+  const setContent = useEditorStore((state) => state.setContent)
+
+  return (
+    <textarea
+      ref={textareaRef}
+      data-editor-textarea
+      value={content}
+      onChange={(e) => setContent(e.target.value)}
+      onKeyDown={onKeyDown}
+      onPaste={onPaste}
+      onScroll={onScroll}
+      className={cn(
+        "flex-1 w-full resize-none bg-background text-foreground",
+        "font-mono text-sm leading-relaxed",
+        "focus:outline-none focus:ring-0",
+        "placeholder:text-muted-foreground",
+        splitViewMode === "split" ? "px-12 py-6" : "p-6",
+      )}
+      placeholder="开始编写 Markdown..."
+      spellCheck={false}
+    />
+  )
+}
+
+function PreviewBody({ contentType }: { contentType: "markdown" | "pdf" }) {
+  const content = useEditorStore((state) => state.content)
+
+  if (contentType === "pdf") {
+    return (
+      <div
+        className="min-h-[80vh] will-change-transform"
+        style={{ contain: "layout style paint" }}
+      >
+        <embed
+          src={content}
+          type="application/pdf"
+          className="w-full h-[80vh]"
+        />
+      </div>
+    )
+  }
+
+  return <MarkdownRenderer content={content} />
+}
+
 export function SplitEditor() {
-  const { content, setContent, splitViewMode, tabSize, contentType, contentMargin, shouldResetScroll, setShouldResetScroll, activeFileId, saveScrollPosition, getScrollPosition } = useEditorStore()
+  const {
+    setContent,
+    splitViewMode,
+    tabSize,
+    contentType,
+    contentMargin,
+    shouldResetScroll,
+    setShouldResetScroll,
+    activeFileId,
+    saveScrollPosition,
+    getScrollPosition,
+  } = useEditorStore(useShallow((state) => ({
+    setContent: state.setContent,
+    splitViewMode: state.splitViewMode,
+    tabSize: state.tabSize,
+    contentType: state.contentType,
+    contentMargin: state.contentMargin,
+    shouldResetScroll: state.shouldResetScroll,
+    setShouldResetScroll: state.setShouldResetScroll,
+    activeFileId: state.activeFileId,
+    saveScrollPosition: state.saveScrollPosition,
+    getScrollPosition: state.getScrollPosition,
+  })))
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
   const isSyncingScrollRef = useRef(false) // 标记是否正在执行滚动同步，防止循环触发
   const ignoreEditorScrollUntilRef = useRef(0) // 忽略编辑器滚动事件的截止时间
   const ignorePreviewScrollUntilRef = useRef(0) // 忽略预览区滚动事件的截止时间
-  const countUpdateTimeoutRef = useRef<number | null>(null) // 字数统计防抖定时器
   const lastSyncTimeRef = useRef(0) // ResizeObserver 节流时间戳
   const pendingSyncRef = useRef<{ source: HTMLElement; target: HTMLElement; targetType: "editor" | "preview" } | null>(null) // 待执行的同步任务
   const lastActiveFileIdRef = useRef<string | null>(null) // 跟踪上次的文件 ID，用于保存滚动位置
@@ -122,23 +205,6 @@ export function SplitEditor() {
 
     syncScrollByPercent(preview, textarea, "editor")
   }, [syncScrollByPercent])
-
-  useEffect(() => {
-    // 使用防抖机制更新字数统计，避免每次按键输入都全量遍历计算
-    if (countUpdateTimeoutRef.current !== null) {
-      window.clearTimeout(countUpdateTimeoutRef.current)
-    }
-    countUpdateTimeoutRef.current = window.setTimeout(() => {
-      countUpdateTimeoutRef.current = null
-      useEditorStore.getState().updateCounts(content)
-    }, 300)
-
-    return () => {
-      if (countUpdateTimeoutRef.current !== null) {
-        window.clearTimeout(countUpdateTimeoutRef.current)
-      }
-    }
-  }, [content])
 
   // 监听文件切换，保存/恢复滚动位置（使用百分比）
   useEffect(() => {
@@ -679,7 +745,7 @@ export function SplitEditor() {
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
-      {splitViewMode !== "render" && <Toolbar onFormat={handleFormat} />}
+      {splitViewMode !== "render" && <MemoizedToolbar onFormat={handleFormat} />}
       <div className={cn("flex-1 flex overflow-hidden", splitViewMode === "editor" && "flex-col") }>
         {showEditor && (
           <div
@@ -693,23 +759,12 @@ export function SplitEditor() {
                 {splitViewMode === "editor" ? "编辑独显" : "编辑"}
               </span>
             </div>
-            <textarea
-              ref={textareaRef}
-              data-editor-textarea
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
+            <SplitTextarea
+              textareaRef={textareaRef}
+              splitViewMode={splitViewMode}
               onKeyDown={handleTextareaKeyDown}
               onPaste={handleTextareaPaste}
               onScroll={handleEditorScroll}
-              className={cn(
-                "flex-1 w-full resize-none bg-background text-foreground",
-                "font-mono text-sm leading-relaxed",
-                "focus:outline-none focus:ring-0",
-                "placeholder:text-muted-foreground",
-                splitViewMode === "split" ? "px-12 py-6" : "p-6",
-              )}
-              placeholder="开始编写 Markdown..."
-              spellCheck={false}
             />
           </div>
         )}
@@ -735,20 +790,7 @@ export function SplitEditor() {
                 ...(splitViewMode === "render" ? { paddingInline: `${contentMargin}%` } : null),
               }}
             >
-              {contentType === "pdf" ? (
-                <div
-                  className="min-h-[80vh] will-change-transform"
-                  style={{ contain: "layout style paint" }}
-                >
-                  <embed
-                    src={content}
-                    type="application/pdf"
-                    className="w-full h-[80vh]"
-                  />
-                </div>
-              ) : (
-                <MarkdownRenderer content={content} />
-              )}
+              <PreviewBody contentType={contentType} />
             </div>
           </div>
         )}

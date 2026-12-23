@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { parseMarkdownHeadings, type MarkdownHeading } from "@/lib/heading-utils"
 import { useEditorStore } from "@/lib/editor-store"
+import { useDebouncedDocumentContent } from "@/hooks/use-debounced-value"
 import { jumpToHeading, measureTextareaLineTop } from "./outline"
 
 const HIT = 12
@@ -87,14 +88,14 @@ function activeFromOffsets(scrollTop: number, offsets: Array<{ lineIndex: number
 }
 
 export function SectionRail() {
-  const content = useEditorStore((state) => state.content)
   const editMode = useEditorStore((state) => state.editMode)
   const splitViewMode = useEditorStore((state) => state.splitViewMode)
   const contentType = useEditorStore((state) => state.contentType)
   const isOutlineOpen = useEditorStore((state) => state.isOutlineOpen)
   const activeFileId = useEditorStore((state) => state.activeFileId)
-  const headings = useMemo(() => sectionHeadings(content), [content])
-  const lines = useMemo(() => lineCountOf(content), [content])
+  const debouncedContent = useDebouncedDocumentContent(!isOutlineOpen, 180, activeFileId)
+  const headings = useMemo(() => sectionHeadings(debouncedContent), [debouncedContent])
+  const lines = useMemo(() => lineCountOf(debouncedContent), [debouncedContent])
   const [scroller, setScroller] = useState<HTMLElement | null>(null)
   const [canScroll, setCanScroll] = useState(false)
   const [railHeight, setRailHeight] = useState(0)
@@ -151,7 +152,18 @@ export function SectionRail() {
       resizeObserver.disconnect()
       mutationObserver.disconnect()
     }
-  }, [editMode, splitViewMode, contentType, activeFileId, content])
+  }, [editMode, splitViewMode, contentType, activeFileId])
+
+  // Textarea box size stays fixed when content grows, so ResizeObserver does not
+  // report scrollHeight changes. Re-check scrollability after typing pauses.
+  useEffect(() => {
+    if (!scroller || contentType === "pdf") return
+
+    const frame = requestAnimationFrame(() => {
+      setCanScroll(scroller.scrollHeight > scroller.clientHeight + 1)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [scroller, contentType, debouncedContent, lines])
 
   useEffect(() => {
     if (!sourceMode || !(scroller instanceof HTMLTextAreaElement)) {
@@ -164,7 +176,7 @@ export function SectionRail() {
     const measure = () => {
       offsetRef.current = headings.map((heading) => ({
         lineIndex: heading.lineIndex,
-        top: measureTextareaLineTop(textarea, content, heading.lineIndex),
+        top: measureTextareaLineTop(textarea, debouncedContent, heading.lineIndex),
       }))
       setActiveLine(activeFromOffsets(textarea.scrollTop, offsetRef.current))
     }
@@ -179,7 +191,7 @@ export function SectionRail() {
       window.clearTimeout(timer)
       resizeObserver.disconnect()
     }
-  }, [sourceMode, scroller, headings, content])
+  }, [sourceMode, scroller, headings, debouncedContent])
 
   useEffect(() => {
     if (!scroller || !visible) return

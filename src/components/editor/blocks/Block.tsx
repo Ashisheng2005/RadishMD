@@ -51,6 +51,20 @@ export const Block = memo(function Block({
   const mermaidHtml = useMemo(() => ({
     __html: mermaidSvg || `<pre class="text-muted-foreground whitespace-pre-wrap">${escapeHtml(block.content)}</pre>`,
   }), [mermaidSvg, block.content])
+  const renderedView = useMemo(() => {
+    if (isEditing || block.type === "hr" || block.type === "mermaid") return null
+    const normalizedContent = localContent.replace(/\r\n?/g, "\n")
+    if (block.type === "table") {
+      return {
+        kind: "table" as const,
+        html: parseTableMarkdownToHtml(normalizedContent, baseFilePath),
+      }
+    }
+    const htmlContent = block.type === "code"
+      ? renderCodeBlockInnerHtml(block.content, block.language)
+      : renderInlineMarkdown(normalizedContent, baseFilePath) || "&nbsp;"
+    return { kind: "html" as const, html: htmlContent }
+  }, [isEditing, block.type, block.content, block.language, localContent, baseFilePath])
 
   useEffect(() => {
     if (!isActive) {
@@ -73,13 +87,16 @@ export const Block = memo(function Block({
     })
   }, [block.content, block.type, isEditing])
 
-  // Auto-resize textarea
+  // Auto-resize textarea after paint so measuring does not block the input event.
   useEffect(() => {
     const textarea = textareaRef.current
     if (!textarea) return
 
-    textarea.style.height = "auto"
-    textarea.style.height = `${textarea.scrollHeight}px`
+    const frame = requestAnimationFrame(() => {
+      textarea.style.height = "auto"
+      textarea.style.height = `${textarea.scrollHeight}px`
+    })
+    return () => cancelAnimationFrame(frame)
   }, [localContent, isEditing, editSource])
 
   // Auto-focus when entering edit mode. Land after the heading marker so the first key does not change the level.
@@ -254,25 +271,18 @@ export const Block = memo(function Block({
       )
     }
 
-    // Render mode - use innerHTML for markdown rendering
-    const normalizedContent = localContent.replace(/\r\n?/g, "\n")
+    if (!renderedView) return null
 
     // Special handling for table blocks
-    if (block.type === "table") {
+    if (renderedView.kind === "table") {
       return (
-        <div
-          dangerouslySetInnerHTML={{ __html: parseTableMarkdownToHtml(normalizedContent, baseFilePath) }}
-        />
+        <div dangerouslySetInnerHTML={{ __html: renderedView.html }} />
       )
     }
 
-    const htmlContent = block.type === "code"
-      ? renderCodeBlockInnerHtml(block.content, block.language)
-      : renderInlineMarkdown(normalizedContent, baseFilePath) || "&nbsp;"
-
     return (
       <div
-        dangerouslySetInnerHTML={{ __html: htmlContent }}
+        dangerouslySetInnerHTML={{ __html: renderedView.html }}
         className={cn(
           "whitespace-pre-wrap break-words",
           block.type === "code" && "font-mono text-sm bg-muted p-4 rounded-lg overflow-x-auto",
@@ -409,4 +419,19 @@ export const Block = memo(function Block({
       {renderContent()}
     </div>
   )
+}, (previous, next) => {
+  const prevBlock = previous.block
+  const nextBlock = next.block
+  return previous.isActive === next.isActive &&
+    previous.onUpdate === next.onUpdate &&
+    previous.onCommit === next.onCommit &&
+    previous.onToggleTask === next.onToggleTask &&
+    previous.onFocus === next.onFocus &&
+    previous.onClick === next.onClick &&
+    previous.baseFilePath === next.baseFilePath &&
+    prevBlock.id === nextBlock.id &&
+    prevBlock.type === nextBlock.type &&
+    prevBlock.content === nextBlock.content &&
+    prevBlock.language === nextBlock.language &&
+    prevBlock.checked === nextBlock.checked
 })

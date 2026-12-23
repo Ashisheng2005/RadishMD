@@ -1,7 +1,9 @@
 import { useMemo } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { cn } from "@/lib/utils"
 import { useEditorStore } from "@/lib/editor-store"
 import { parseMarkdownHeadings, type MarkdownHeading } from "@/lib/heading-utils"
+import { useDebouncedDocumentContent } from "@/hooks/use-debounced-value"
 
 function findScrollContainer(element: HTMLElement): HTMLElement | null {
   let current: HTMLElement | null = element.parentElement
@@ -176,14 +178,20 @@ export function jumpToHeading(
 }
 
 export function Outline() {
-  const { content, isOutlineOpen, editMode, splitViewMode } = useEditorStore()
+  const { isOutlineOpen, editMode, splitViewMode, activeFileId } = useEditorStore(useShallow((state) => ({
+    isOutlineOpen: state.isOutlineOpen,
+    editMode: state.editMode,
+    splitViewMode: state.splitViewMode,
+    activeFileId: state.activeFileId,
+  })))
+  const debouncedContent = useDebouncedDocumentContent(isOutlineOpen, 180, activeFileId)
 
   const headings = useMemo(() => {
-    return parseMarkdownHeadings(content)
-  }, [content])
+    return parseMarkdownHeadings(debouncedContent)
+  }, [debouncedContent])
 
   const handleHeadingClick = (heading: MarkdownHeading) => {
-    jumpToHeading(heading, content, editMode, splitViewMode)
+    jumpToHeading(heading, useEditorStore.getState().content, editMode, splitViewMode)
   }
 
   if (!isOutlineOpen) return null

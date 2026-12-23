@@ -16,6 +16,7 @@ import {
 import { useCallback, useDeferredValue, useEffect, useRef, useState, useTransition } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { useShallow } from "zustand/react/shallow"
 import { useEditorStore } from "@/lib/editor-store"
 import { type FileSearchResult, buildSearchCorpus } from "@/lib/search-utils"
 import {
@@ -148,8 +149,23 @@ export function TitleBar({
     toggleEditMode,
     setActiveFile,
     findNodeById,
-    content,
-  } = useEditorStore()
+  } = useEditorStore(useShallow((state) => ({
+    files: state.files,
+    activeFileId: state.activeFileId,
+    isSidebarOpen: state.isSidebarOpen,
+    isOutlineOpen: state.isOutlineOpen,
+    isSearchOpen: state.isSearchOpen,
+    theme: state.theme,
+    editMode: state.editMode,
+    openSearch: state.openSearch,
+    closeSearch: state.closeSearch,
+    toggleSidebar: state.toggleSidebar,
+    toggleOutline: state.toggleOutline,
+    toggleTheme: state.toggleTheme,
+    toggleEditMode: state.toggleEditMode,
+    setActiveFile: state.setActiveFile,
+    findNodeById: state.findNodeById,
+  })))
 
   const [searchQuery, setSearchQuery] = useState("")
   const deferredSearchQuery = useDeferredValue(searchQuery)
@@ -348,7 +364,7 @@ export function TitleBar({
       await setActiveFile(result.fileId)
       await waitForLayout()
 
-      const nextContent = useEditorStore.getState().content || content
+      const nextContent = useEditorStore.getState().content
 
       if (editMode === "split") {
         jumpToSplitLine(result.line, nextContent)
@@ -358,7 +374,7 @@ export function TitleBar({
 
       closeSearch()
     },
-    [closeSearch, content, editMode, setActiveFile]
+    [closeSearch, editMode, setActiveFile]
   )
 
   const clearAndCloseSearch = useCallback(() => {

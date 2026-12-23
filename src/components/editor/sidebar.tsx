@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { Search, Import, FilePlus, FolderPlus, Folder } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useEditorStore } from "@/lib/editor-store"
@@ -8,7 +9,10 @@ import { Input } from "@/components/ui/input"
 import { importFiles, openFolder } from "@/lib/file-operations"
 
 export function Sidebar() {
-  const { isSidebarOpen, startCreating } = useEditorStore()
+  const { isSidebarOpen, startCreating } = useEditorStore(useShallow((state) => ({
+    isSidebarOpen: state.isSidebarOpen,
+    startCreating: state.startCreating,
+  })))
   const [fileFilter, setFileFilter] = useState("")
 
   return (

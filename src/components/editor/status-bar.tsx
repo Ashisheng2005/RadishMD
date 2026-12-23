@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow"
 import { useEditorStore } from "@/lib/editor-store"
 import { Button } from "@/components/ui/button"
 import { Columns2, Eye, FileEdit } from "lucide-react"
@@ -16,9 +17,22 @@ export function StatusBar() {
     findNodeById,
     saveFileById,
     reloadFileFromDiskById,
-  } = useEditorStore()
+  } = useEditorStore(useShallow((state) => ({
+    wordCount: state.wordCount,
+    charCount: state.charCount,
+    editMode: state.editMode,
+    splitViewMode: state.splitViewMode,
+    tabSize: state.tabSize,
+    cycleTabSize: state.cycleTabSize,
+    setSplitViewMode: state.setSplitViewMode,
+    activeFileId: state.activeFileId,
+    findNodeById: state.findNodeById,
+    saveFileById: state.saveFileById,
+    reloadFileFromDiskById: state.reloadFileFromDiskById,
+  })))
+  const files = useEditorStore((state) => state.files)
 
-  const activeFile = activeFileId ? findNodeById(activeFileId) : null
+  const activeFile = activeFileId && files ? findNodeById(activeFileId) : null
 
   const splitViewLabel =
     splitViewMode === "editor"
