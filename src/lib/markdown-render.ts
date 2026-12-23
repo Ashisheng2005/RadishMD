@@ -15,6 +15,7 @@ interface MarkdownBlock {
   sourceLine: number
   checked?: boolean
   language?: string
+  order?: number
 }
 
 function escapeHtml(value: string) {
@@ -195,7 +196,8 @@ function parseMarkdownToBlocks(markdown: string): MarkdownBlock[] {
           break
         }
       }
-      blocks.push({ type: "ordered", content, sourceLine: index })
+      const order = Number(orderedMatch[1])
+      blocks.push({ type: "ordered", content, sourceLine: index, order: Number.isSafeInteger(order) && order > 0 ? order : 1 })
       index = j
       continue
     }
@@ -335,7 +337,8 @@ function renderInlineMarkdown(text: string, baseFilePath?: string | null): strin
   result = result.replace(/\x00HREF:(\d+)\x00/g, (_match, index) => hrefPlaceholders[Number(index)] ?? "")
   result = result.replace(/\[([^\]]+)\]\((&lt;[\s\S]*?&gt;|[^)]+)\)/g, (_match, label, href) => {
     const destination = href.startsWith("&lt;") && href.endsWith("&gt;") ? href.slice(4, -4) : href
-    return `<a href="${destination}" class="text-primary underline underline-offset-2 cursor-pointer">${label}</a>`
+    const safeDestination = destination.replace(/"/g, "&quot;")
+    return `<a href="${safeDestination}" class="text-primary underline underline-offset-2 cursor-pointer">${label}</a>`
   })
   result = result.replace(/\x00IMG:(\d+)\x00/g, (_match, index) => imagePlaceholders[Number(index)] ?? "")
   result = result.replace(/\x00CODE:(\d+)\x00/g, (_match, index) => codePlaceholders[Number(index)] ?? "")
@@ -366,7 +369,7 @@ function renderMarkdownBlockToHtml(block: MarkdownBlock, activeFilePath?: string
     case "list":
       return `<ul class="my-3 pl-6 list-disc"><li class="leading-relaxed">${renderInlineMarkdown(block.content, activeFilePath)}</li></ul>`
     case "ordered":
-      return `<ol class="my-3 pl-6 list-decimal"><li class="leading-relaxed">${renderInlineMarkdown(block.content, activeFilePath)}</li></ol>`
+      return `<ol start="${block.order || 1}" class="my-3 pl-6 list-decimal"><li class="leading-relaxed">${renderInlineMarkdown(block.content, activeFilePath)}</li></ol>`
     case "task":
       return `<ul class="my-3 pl-6 list-disc"><li class="flex items-start gap-2 leading-relaxed"><input type="checkbox" ${block.checked ? "checked" : ""} disabled class="mt-1 rounded border-border" /><span class="${block.checked ? "line-through text-muted-foreground" : ""}">${renderInlineMarkdown(block.content, activeFilePath)}</span></li></ul>`
     case "hr":
@@ -415,6 +418,7 @@ export function renderMarkdownToHtmlChunks(
       const signature = hashString([
         block.type,
         block.checked ? "1" : "0",
+        String(block.order || ""),
         block.language || "",
         block.content,
         activeFilePath || "",
