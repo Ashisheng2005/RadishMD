@@ -250,7 +250,11 @@ export function TitleBar({
     if (!worker || !isSearchWorkerReady) {
       return
     }
-    const searchCorpus = buildSearchCorpus(files)
+    const state = useEditorStore.getState()
+    const searchCorpus = buildSearchCorpus(
+      state.files,
+      state.activeFileId ? { fileId: state.activeFileId, content: state.content } : null,
+    )
     worker.postMessage({
       type: "set-files",
       files: searchCorpus,

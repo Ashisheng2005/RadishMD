@@ -741,7 +741,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
                 })),
               }))
 
-              const currentContent = currentFile.content || ""
+              const currentContent = currentDocumentContent(currentFile)
               set({ content: currentContent, contentType: "markdown" })
               get().updateCounts(currentContent)
               return
@@ -799,7 +799,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       if (get().activeFileId !== id) return
       const currentFile = get().findNodeById(id)
       if (!currentFile) return
-      const currentContent = currentFile.content || ""
+      const currentContent = currentDocumentContent(currentFile)
       debugEditorLog("setActiveFile:use-in-memory-content", {
         id,
         fileName: file.name,
@@ -1932,6 +1932,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
       set((state) => ({ files: [...state.files, newFile] }))
       if (options.activate !== false) {
+        // The active file may have been edited while get_file_name/readFileSnapshot
+        // were awaiting; write that buffer to its node before switching away.
+        flushActiveContent()
         set({
           activeFileId: newFile.id,
           openFileIds: appendOpenFileId(get().openFileIds, newFile.id),
@@ -2006,5 +2009,4 @@ export const useEditorStore = create<EditorState>((set, get) => {
   },
   }
 })
-
 

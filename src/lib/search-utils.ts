@@ -64,7 +64,7 @@ function walkNodes(nodes: FileNode[], visitor: (node: FileNode) => void) {
   }
 }
 
-export function buildSearchCorpus(nodes: FileNode[]) {
+export function buildSearchCorpus(nodes: FileNode[], activeContent?: { fileId: string; content: string } | null) {
   const corpus: SearchCorpusFile[] = []
 
   walkNodes(nodes, (node) => {
@@ -76,7 +76,7 @@ export function buildSearchCorpus(nodes: FileNode[]) {
       fileId: node.id,
       fileName: node.name,
       filePath: node.filePath,
-      content: node.content ?? "",
+      content: activeContent?.fileId === node.id ? activeContent.content : (node.content ?? ""),
     })
   })
 
