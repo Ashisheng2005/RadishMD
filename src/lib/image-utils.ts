@@ -299,7 +299,7 @@ export function getImageAltFromSource(source: string) {
 export function buildImageTag(source: string, alt: string, _baseFilePath?: string | null) {
   // Note: Image path resolution (convertFileSrc) happens in the main thread via resolveImagePathsInHtml()
   // This function just builds the img tag with the raw source - let the main thread post-process the paths
-  return `<img src="${escapeHtmlAttribute(source)}" alt="${escapeHtmlAttribute(alt)}" class="max-w-full rounded-md my-4" />`
+  return `<img src="${escapeHtmlAttribute(source)}" alt="${escapeHtmlAttribute(alt)}" loading="lazy" decoding="async" class="max-w-full rounded-md my-4" />`
 }
 
 export function extractImageSourceFromClipboard(html: string, text: string) {

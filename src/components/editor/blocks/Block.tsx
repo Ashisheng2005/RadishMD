@@ -5,11 +5,11 @@ import { cn } from "@/lib/utils"
 import { escapeHtml, headingMarker, parseTableMarkdownToHtml, renderInlineMarkdown, storedHeadingContent } from "./utils"
 import { renderCodeBlockInnerHtml } from "@/lib/code-highlighting"
 import type { Block as BlockType } from "./types"
-import mermaid from "mermaid"
+import { loadMermaid } from "@/lib/mermaid-loader"
 
 // Module-level mermaid initialization flag (prevent re-init on every render)
 let mermaidWysiwygInitialized = false
-function ensureMermaidWysiwygInitialized() {
+function ensureMermaidWysiwygInitialized(mermaid: Awaited<ReturnType<typeof loadMermaid>>) {
   if (mermaidWysiwygInitialized) return
   const isDark = document.documentElement.classList.contains("dark")
   mermaid.initialize({
@@ -41,6 +41,7 @@ export const Block = memo(function Block({
   baseFilePath,
 }: BlockProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const mermaidRef = useRef<HTMLDivElement>(null)
   const [isEditing, setIsEditing] = useState(false)
   const [editSource, setEditSource] = useState<string | null>(null)
   // Local content state for immediate UI response
@@ -48,6 +49,7 @@ export const Block = memo(function Block({
   const contentRef = useRef(block.content)
   // Mermaid rendering state
   const [mermaidSvg, setMermaidSvg] = useState<string>("")
+  const [mermaidMinHeight, setMermaidMinHeight] = useState(0)
   const mermaidHtml = useMemo(() => ({
     __html: mermaidSvg || `<pre class="text-muted-foreground whitespace-pre-wrap">${escapeHtml(block.content)}</pre>`,
   }), [mermaidSvg, block.content])
@@ -115,9 +117,15 @@ export const Block = memo(function Block({
     return () => cancelAnimationFrame(frame)
   }, [isEditing, block.type])
 
-  // Render mermaid diagram when in view mode
+  // Render mermaid diagrams near the viewport and release SVG once they leave it.
   useEffect(() => {
-    if (block.type !== "mermaid" || isEditing) return
+    if (block.type !== "mermaid") return
+
+    if (isEditing) {
+      setMermaidSvg("")
+      setMermaidMinHeight(0)
+      return
+    }
 
     // Empty content check
     if (!block.content.trim()) {
@@ -125,28 +133,69 @@ export const Block = memo(function Block({
       return
     }
 
-    ensureMermaidWysiwygInitialized()
-
+    let nearViewport = false
     let cancelled = false
-    const chartId = `mermaid-wysiwyg-${crypto.randomUUID()}`
-    setMermaidSvg(`<p class="text-muted-foreground text-sm">正在渲染流程图...</p>`)
+    let renderStarted = false
 
-    mermaid
-      .render(chartId, block.content)
-      .then((result) => {
-        if (!cancelled) setMermaidSvg(result.svg)
-      })
-      .catch((err) => {
-        if (cancelled) return
+    const renderDiagram = async () => {
+      if (cancelled || renderStarted || !nearViewport) return
+      renderStarted = true
+      const chartId = `mermaid-wysiwyg-${crypto.randomUUID()}`
+      setMermaidSvg(`<p class="text-muted-foreground text-sm">正在渲染流程图...</p>`)
+
+      try {
+        const mermaid = await loadMermaid()
+        if (cancelled || !nearViewport) return
+        ensureMermaidWysiwygInitialized(mermaid)
+        const result = await mermaid.render(chartId, block.content)
+        if (cancelled || !nearViewport) return
+        setMermaidMinHeight(0)
+        setMermaidSvg(result.svg)
+      } catch (err) {
+        if (cancelled || !nearViewport) return
         console.error("[RadishMD] mermaid render error:", err)
+        setMermaidMinHeight(0)
         const errorMsg = err instanceof Error ? err.message : String(err)
         setMermaidSvg(`<div class="mermaid-error p-4 rounded-lg border border-red-300 bg-red-50 dark:border-red-700 dark:bg-red-900/20 my-2">
   <p class="text-sm font-medium text-red-600 dark:text-red-400 mb-1">⚠️ 流程图渲染失败</p>
   <p class="text-xs text-red-500/80 mb-2 font-mono">${escapeHtml(errorMsg)}</p>
   <pre class="text-xs text-red-500 whitespace-pre-wrap border-t border-red-200 dark:border-red-800 pt-2 mt-1">${escapeHtml(block.content)}</pre>
 </div>`)
-      })
-    return () => { cancelled = true }
+      } finally {
+        renderStarted = false
+      }
+    }
+
+    const element = mermaidRef.current
+    if (!element) return
+
+    if (typeof IntersectionObserver === "undefined") {
+      nearViewport = true
+      void renderDiagram()
+      return () => { cancelled = true }
+    }
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        nearViewport = entry.isIntersecting
+        if (nearViewport) {
+          void renderDiagram()
+        } else {
+          const height = element.getBoundingClientRect().height
+          if (height > 0) setMermaidMinHeight(height)
+          setMermaidSvg("")
+        }
+      },
+      {
+        root: element.closest("[data-editor-scroll-container]"),
+        rootMargin: "600px 0px",
+      },
+    )
+    observer.observe(element)
+    return () => {
+      cancelled = true
+      observer.disconnect()
+    }
   }, [block.type, block.id, block.content, isEditing])
 
   const handleFocus = useCallback(() => {
@@ -265,7 +314,9 @@ export const Block = memo(function Block({
     if (block.type === "mermaid") {
       return (
         <div
+          ref={mermaidRef}
           className="mermaid-diagram flex justify-center p-4"
+          style={{ minHeight: mermaidMinHeight || undefined }}
           dangerouslySetInnerHTML={mermaidHtml}
         />
       )

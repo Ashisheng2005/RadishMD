@@ -5,14 +5,16 @@ import { resolveImageSource } from "@/lib/image-utils"
 import { useEditorStore } from "@/lib/editor-store"
 import { cn } from "@/lib/utils"
 import { openExternalTarget } from "@/lib/runtime"
+import { loadMermaid } from "@/lib/mermaid-loader"
 import katex from "katex"
 import "katex/dist/katex.min.css"
-import mermaid from "mermaid"
 
 const CHUNK_RENDER_MAX_BATCH = 20
 const CHUNK_RENDER_BUDGET_MS = 6
 const CHUNK_RENDER_YIELD_MS = 8
 const MERMAID_ROOT_MARGIN = "600px 0px"
+const MATH_ROOT_MARGIN = "600px 0px"
+const MATH_PLACEHOLDER_PATTERN = /%%MATH_INLINE:|data-math-block=/
 
 type MarkdownRenderPatchChunk = {
   key: string
@@ -89,7 +91,7 @@ export function renderMathInHtml(html: string): string {
 
 // Initialize mermaid with theme based on dark mode
 let mermaidInitialized = false
-function ensureMermaidInitialized() {
+function ensureMermaidInitialized(mermaid: Awaited<ReturnType<typeof loadMermaid>>) {
   if (mermaidInitialized) return
   const isDark = document.documentElement.classList.contains("dark")
   mermaid.initialize({
@@ -130,9 +132,7 @@ function ensureMermaidInitialized() {
   mermaidInitialized = true
 }
 
-async function renderMermaidElement(div: Element) {
-  ensureMermaidInitialized()
-
+async function renderMermaidElement(div: Element, isVisible: () => boolean) {
   if (div.getAttribute("data-mermaid-rendered") === "true" || div.getAttribute("data-mermaid-rendering") === "true") {
     return
   }
@@ -145,15 +145,21 @@ async function renderMermaidElement(div: Element) {
   const encodedContent = decodeURIComponent(content)
 
   try {
-    const { svg } = await mermaid.render(id, encodedContent)
-    if (!div.isConnected) return
+    const mermaid = await loadMermaid()
+    if (!div.isConnected || !isVisible()) return
+    ensureMermaidInitialized(mermaid)
 
+    const { svg } = await mermaid.render(id, encodedContent)
+    if (!div.isConnected || !isVisible()) return
+
+    ;(div as HTMLElement).style.minHeight = ""
     div.innerHTML = svg
     div.setAttribute("data-mermaid-rendered", "true")
   } catch (err) {
     console.error("[RadishMD] mermaid render error", err)
-    if (!div.isConnected) return
+    if (!div.isConnected || !isVisible()) return
 
+    ;(div as HTMLElement).style.minHeight = ""
     const errorMsg = err instanceof Error ? err.message : String(err)
     div.innerHTML = `<div class="mermaid-error p-4 rounded-lg border border-red-300 bg-red-50 dark:border-red-700 dark:bg-red-900/20 my-2">
   <p class="text-sm font-medium text-red-600 dark:text-red-400 mb-1">⚠️ 流程图渲染失败</p>
@@ -166,28 +172,81 @@ async function renderMermaidElement(div: Element) {
   }
 }
 
-function processDisplayChunks(chunks: MarkdownRenderChunk[], baseFilePath: string | null): MarkdownRenderChunk[] {
-  const processedChunks = chunks.map((chunk) => ({
-    ...chunk,
-    html: renderMathInHtml(chunk.html),
-  }))
-
-  return resolveImagePathsInHtml(processedChunks, baseFilePath)
+function releaseMermaidElement(div: Element) {
+  if (div.getAttribute("data-mermaid-rendered") !== "true") return
+  const element = div as HTMLElement
+  const height = element.getBoundingClientRect().height
+  if (height > 0) element.style.minHeight = `${height}px`
+  div.innerHTML = ""
+  div.removeAttribute("data-mermaid-rendered")
 }
 
 type DisplayChunkCacheEntry = {
   sourceHtml: string
   baseFilePath: string | null
-  processedHtml: string
   sourceLine: number
   chunk: MarkdownRenderChunk
 }
 
 const PreviewChunk = memo(function PreviewChunk({ html, sourceLine }: { html: string; sourceLine: number }) {
+  const elementRef = useRef<HTMLDivElement>(null)
+  const hasDeferredMath = useMemo(() => MATH_PLACEHOLDER_PATTERN.test(html), [html])
+  const [mathVisible, setMathVisible] = useState(!hasDeferredMath)
+  const [reservedHeight, setReservedHeight] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (!hasDeferredMath) {
+      setMathVisible(true)
+      setReservedHeight(null)
+      return
+    }
+
+    const element = elementRef.current
+    if (!element) return
+
+    if (typeof IntersectionObserver === "undefined") {
+      setMathVisible(true)
+      return
+    }
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setReservedHeight(null)
+          setMathVisible(true)
+          return
+        }
+        const height = element.getBoundingClientRect().height
+        if (height > 0) setReservedHeight(height)
+        setMathVisible(false)
+      },
+      {
+        root: element.closest("[data-editor-scroll-container]"),
+        rootMargin: MATH_ROOT_MARGIN,
+      },
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [hasDeferredMath])
+
   // Keep the innerHTML prop stable, including when only sourceLine changes.
   // Mermaid writes SVG into this DOM after React has mounted the placeholder.
-  const innerHtml = useMemo(() => ({ __html: html }), [html])
-  return <div data-source-line={sourceLine} dangerouslySetInnerHTML={innerHtml} />
+  const renderedHtml = useMemo(
+    () => (hasDeferredMath && mathVisible ? renderMathInHtml(html) : html),
+    [hasDeferredMath, html, mathVisible],
+  )
+  const innerHtml = useMemo(() => ({ __html: renderedHtml }), [renderedHtml])
+  return (
+    <div
+      ref={elementRef}
+      data-source-line={sourceLine}
+      style={{
+        minHeight: reservedHeight ?? undefined,
+        visibility: hasDeferredMath && !mathVisible ? "hidden" : undefined,
+      }}
+      dangerouslySetInnerHTML={innerHtml}
+    />
+  )
 })
 
 interface MarkdownRendererProps {
@@ -235,14 +294,12 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
     }
   }, [])
 
-  // Mermaid diagrams are rendered only when they approach the preview viewport.
+  // Mermaid diagrams are rendered near the preview viewport and released after they leave it.
   useEffect(() => {
     if (!contentRef.current) return
     const container = contentRef.current
 
-    const mermaidDivs = Array.from(container.querySelectorAll(".mermaid-diagram")).filter((div) => {
-      return div.getAttribute("data-mermaid-rendered") !== "true"
-    })
+    const mermaidDivs = Array.from(container.querySelectorAll(".mermaid-diagram"))
 
     if (mermaidDivs.length === 0) return
 
@@ -250,18 +307,22 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
 
     if (typeof IntersectionObserver === "undefined") {
       mermaidDivs.forEach((div) => {
-        void renderMermaidElement(div)
+        void renderMermaidElement(div, () => true)
       })
       return
     }
 
+    const visibleDiagrams = new WeakSet<Element>()
     const observer = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
-          if (!entry.isIntersecting) return
-
-          observer.unobserve(entry.target)
-          void renderMermaidElement(entry.target)
+          if (entry.isIntersecting) {
+            visibleDiagrams.add(entry.target)
+            void renderMermaidElement(entry.target, () => visibleDiagrams.has(entry.target))
+            return
+          }
+          visibleDiagrams.delete(entry.target)
+          releaseMermaidElement(entry.target)
         })
       },
       {
@@ -342,7 +403,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
             nextChunks.push(cached.chunk)
             continue
           }
-          const chunk = { key: item.key, html: cached.processedHtml, sourceLine: item.sourceLine }
+          const chunk = { key: item.key, html: cached.chunk.html, sourceLine: item.sourceLine }
           displayChunkCacheRef.current.set(item.key, { ...cached, sourceLine: item.sourceLine, chunk })
           nextChunks.push(chunk)
         }
@@ -373,7 +434,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
           const entry = prepared[index]
           if (!entry || entry.html === undefined) continue
           const item = entry.item
-          const processedChunk = processDisplayChunks([{
+          const displayChunk = resolveImagePathsInHtml([{
             key: item.key,
             html: entry.html,
             sourceLine: item.sourceLine,
@@ -381,9 +442,8 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
           displayChunkCacheRef.current.set(item.key, {
             sourceHtml: entry.html,
             baseFilePath,
-            processedHtml: processedChunk.html,
             sourceLine: item.sourceLine,
-            chunk: { key: item.key, html: processedChunk.html, sourceLine: item.sourceLine },
+            chunk: { key: item.key, html: displayChunk.html, sourceLine: item.sourceLine },
           })
           processed += 1
           if (processed >= CHUNK_RENDER_MAX_BATCH || performance.now() - startedAt >= CHUNK_RENDER_BUDGET_MS) {

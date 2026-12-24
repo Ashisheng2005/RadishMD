@@ -448,7 +448,7 @@ export function renderInlineMarkdown(text: string, baseFilePath?: string | null)
     (_match, alt, src) => {
       const key = `\x00IMG:${imagePlaceholders.length}\x00`
       const resolvedSrc = resolveImageSource(src, baseFilePath)
-      imagePlaceholders.push(`<img src="${escapeHtml(resolvedSrc)}" alt="${escapeHtml(alt || "图片")}" class="max-w-full rounded-md my-2" />`)
+      imagePlaceholders.push(`<img src="${escapeHtml(resolvedSrc)}" alt="${escapeHtml(alt || "图片")}" loading="lazy" decoding="async" class="max-w-full rounded-md my-2" />`)
       return key
     }
   )

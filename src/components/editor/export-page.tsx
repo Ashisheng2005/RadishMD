@@ -1,14 +1,15 @@
 import { useEffect } from "react"
 import { invoke } from "@tauri-apps/api/core"
-import mermaid from "mermaid"
 import "katex/dist/katex.min.css"
 import exportFontUrl from "@/assets/fonts/NotoSansSC-Regular.woff2?url"
 import { EXPORT_STYLE } from "@/lib/export-html"
+import { loadMermaid } from "@/lib/mermaid-loader"
 
 let mermaidReady = false
 
-function ensureExportMermaid() {
-  if (mermaidReady) return
+async function loadExportMermaid() {
+  const mermaid = await loadMermaid()
+  if (mermaidReady) return mermaid
   mermaid.initialize({
     startOnLoad: false,
     theme: "base",
@@ -29,11 +30,13 @@ function ensureExportMermaid() {
     },
   })
   mermaidReady = true
+  return mermaid
 }
 
 async function renderDiagrams(root: ParentNode) {
-  ensureExportMermaid()
   const diagrams = Array.from(root.querySelectorAll(".mermaid-diagram"))
+  if (diagrams.length === 0) return
+  const mermaid = await loadExportMermaid()
   for (const diagram of diagrams) {
     const id = diagram.getAttribute("data-mermaid-id")
     const encoded = diagram.getAttribute("data-mermaid-content")
@@ -76,6 +79,10 @@ export function ExportPage() {
         const article = document.getElementById("export-article")
         if (!article) throw new Error("导出页面未就绪")
         article.innerHTML = html
+        // Export must wait for every image before printing, including images below the fold.
+        article.querySelectorAll('img[loading="lazy"]').forEach((image) => {
+          image.setAttribute("loading", "eager")
+        })
         await renderDiagrams(article)
         await waitForImages(article)
         await document.fonts.ready

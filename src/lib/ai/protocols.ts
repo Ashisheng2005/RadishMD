@@ -1,6 +1,6 @@
-import Anthropic from "@anthropic-ai/sdk"
-import { GoogleGenAI, ThinkingLevel, type Content } from "@google/genai"
-import OpenAI from "openai"
+import type Anthropic from "@anthropic-ai/sdk"
+import type { Content } from "@google/genai"
+import type OpenAI from "openai"
 import { AI_TOOLS } from "./tools"
 import { createAiFetch } from "./transport"
 import type { AiProvider, ChatExtra, ChatMessage, ContextUsage, ThinkingLevel as Effort } from "./types"
@@ -203,11 +203,13 @@ function providerBase(baseUrl: string) {
 async function fetchModelIds(provider: AiProvider, signal?: AbortSignal) {
   const auth = keyAndFetch(provider)
   if (provider.protocol === "anthropic-messages") {
-    const client = new Anthropic({ apiKey: auth.apiKey, baseURL: providerBase(provider.baseUrl), fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
+    const { default: AnthropicClient } = await import("@anthropic-ai/sdk")
+    const client = new AnthropicClient({ apiKey: auth.apiKey, baseURL: providerBase(provider.baseUrl), fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
     const page = await client.models.list(undefined, { signal })
     return page.data.map((item) => item.id).filter(Boolean)
   }
   if (provider.protocol === "gemini") {
+    const { GoogleGenAI } = await import("@google/genai")
     const ai = new GoogleGenAI({
       apiKey: auth.apiKey,
       httpOptions: { baseUrl: provider.baseUrl, fetch: auth.fetch, retryOptions: { attempts: 1 } },
@@ -215,7 +217,8 @@ async function fetchModelIds(provider: AiProvider, signal?: AbortSignal) {
     const pager = await ai.models.list({ config: { abortSignal: signal } })
     return pager.page.map((item) => item.name?.split("/").pop() || "").filter(Boolean)
   }
-  const client = new OpenAI({ apiKey: auth.apiKey, baseURL: provider.baseUrl, fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
+  const { default: OpenAIClient } = await import("openai")
+  const client = new OpenAIClient({ apiKey: auth.apiKey, baseURL: provider.baseUrl, fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
   const page = await client.models.list({ signal })
   return page.data.map((item) => item.id).filter(Boolean)
 }
@@ -296,7 +299,8 @@ export async function streamProvider(options: {
 
 async function streamChat(options: Parameters<typeof streamProvider>[0], signal: AbortSignal) {
   const auth = keyAndFetch(options.provider, options.requestId)
-  const client = new OpenAI({ apiKey: auth.apiKey, baseURL: options.provider.baseUrl, fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
+  const { default: OpenAIClient } = await import("openai")
+  const client = new OpenAIClient({ apiKey: auth.apiKey, baseURL: options.provider.baseUrl, fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
   const vendor = vendorOf(options.provider, options.modelId)
   const body: Record<string, unknown> = {
     model: options.modelId,
@@ -358,7 +362,8 @@ async function streamChat(options: Parameters<typeof streamProvider>[0], signal:
 
 async function streamResponses(options: Parameters<typeof streamProvider>[0], signal: AbortSignal) {
   const auth = keyAndFetch(options.provider, options.requestId)
-  const client = new OpenAI({ apiKey: auth.apiKey, baseURL: options.provider.baseUrl, fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
+  const { default: OpenAIClient } = await import("openai")
+  const client = new OpenAIClient({ apiKey: auth.apiKey, baseURL: options.provider.baseUrl, fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
   const stream = await client.responses.create({
     model: options.modelId,
     input: responsesInput(options.messages),
@@ -414,7 +419,8 @@ async function streamResponses(options: Parameters<typeof streamProvider>[0], si
 
 async function streamAnthropic(options: Parameters<typeof streamProvider>[0], signal: AbortSignal) {
   const auth = keyAndFetch(options.provider, options.requestId)
-  const client = new Anthropic({ apiKey: auth.apiKey, baseURL: providerBase(options.provider.baseUrl), fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
+  const { default: AnthropicClient } = await import("@anthropic-ai/sdk")
+  const client = new AnthropicClient({ apiKey: auth.apiKey, baseURL: providerBase(options.provider.baseUrl), fetch: auth.fetch, dangerouslyAllowBrowser: true, maxRetries: 0 })
   const budget = options.thinking === "off" ? 0 : BUDGET[options.thinking]
   const maxTokens = options.maxOutputTokens ? Math.max(options.maxOutputTokens, budget + 1) : budget + ANSWER_TOKENS
   const stream = client.messages.stream({
@@ -462,6 +468,7 @@ async function streamAnthropic(options: Parameters<typeof streamProvider>[0], si
 
 async function streamGemini(options: Parameters<typeof streamProvider>[0], signal: AbortSignal) {
   const auth = keyAndFetch(options.provider, options.requestId)
+  const { GoogleGenAI, ThinkingLevel } = await import("@google/genai")
   const ai = new GoogleGenAI({
     apiKey: auth.apiKey,
     httpOptions: { baseUrl: options.provider.baseUrl, fetch: auth.fetch, retryOptions: { attempts: 1 } },
