@@ -6,6 +6,14 @@ import { useEditorStore } from "@/lib/editor-store"
 import { cn } from "@/lib/utils"
 import { openExternalTarget } from "@/lib/runtime"
 import { loadMermaid } from "@/lib/mermaid-loader"
+import {
+  buildVirtualPreviewLayout,
+  findVirtualPreviewIndexAtOffset,
+  getVirtualPreviewRange,
+  VIRTUAL_PREVIEW_THRESHOLD,
+  type VirtualPreviewLayout,
+} from "@/lib/preview-virtualizer"
+import { registerPreviewNavigation } from "@/lib/preview-navigation"
 import katex from "katex"
 import "katex/dist/katex.min.css"
 
@@ -188,7 +196,17 @@ type DisplayChunkCacheEntry = {
   chunk: MarkdownRenderChunk
 }
 
-const PreviewChunk = memo(function PreviewChunk({ html, sourceLine }: { html: string; sourceLine: number }) {
+const PreviewChunk = memo(function PreviewChunk({
+  chunkKey,
+  html,
+  sourceLine,
+  onMeasured,
+}: {
+  chunkKey: string
+  html: string
+  sourceLine: number
+  onMeasured?: (key: string, height: number) => void
+}) {
   const elementRef = useRef<HTMLDivElement>(null)
   const hasDeferredMath = useMemo(() => MATH_PLACEHOLDER_PATTERN.test(html), [html])
   const [mathVisible, setMathVisible] = useState(!hasDeferredMath)
@@ -229,6 +247,17 @@ const PreviewChunk = memo(function PreviewChunk({ html, sourceLine }: { html: st
     return () => observer.disconnect()
   }, [hasDeferredMath])
 
+  useEffect(() => {
+    if (!onMeasured) return
+    const element = elementRef.current
+    if (!element) return
+    const report = () => onMeasured(chunkKey, element.getBoundingClientRect().height)
+    report()
+    const observer = new ResizeObserver(report)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [chunkKey, html, onMeasured])
+
   // Keep the innerHTML prop stable, including when only sourceLine changes.
   // Mermaid writes SVG into this DOM after React has mounted the placeholder.
   const renderedHtml = useMemo(
@@ -241,6 +270,7 @@ const PreviewChunk = memo(function PreviewChunk({ html, sourceLine }: { html: st
       ref={elementRef}
       data-source-line={sourceLine}
       style={{
+        display: onMeasured ? "flow-root" : undefined,
         minHeight: reservedHeight ?? undefined,
         visibility: hasDeferredMath && !mathVisible ? "hidden" : undefined,
       }}
@@ -252,6 +282,13 @@ const PreviewChunk = memo(function PreviewChunk({ html, sourceLine }: { html: st
 interface MarkdownRendererProps {
   content: string
   className?: string
+}
+
+const EMPTY_VIRTUAL_LAYOUT: VirtualPreviewLayout = {
+  offsets: [0],
+  heights: [],
+  total: 0,
+  indexByKey: new Map(),
 }
 
 export function MarkdownRenderer({ content, className }: MarkdownRendererProps) {
@@ -276,6 +313,13 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
   })
   const lastActiveFileIdRef = useRef<string | null | undefined>(undefined)
   const contentRef = useRef<HTMLDivElement>(null)
+  const measuredHeightsRef = useRef(new Map<string, number>())
+  const measureVersionRef = useRef(0)
+  const [measureVersion, setMeasureVersion] = useState(0)
+  const lastVirtualWidthRef = useRef(0)
+  const [viewport, setViewport] = useState({ scrollTop: 0, height: 0, width: 0, contentTop: 0 })
+  const viewportRef = useRef(viewport)
+  const virtualLayoutRef = useRef<VirtualPreviewLayout>(EMPTY_VIRTUAL_LAYOUT)
   const activeFileId = useEditorStore((state) => state.activeFileId)
   const activeFilePath = useEditorStore((state) => {
     if (!state.activeFileId) {
@@ -284,6 +328,102 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
 
     return state.findNodeById(state.activeFileId)?.filePath ?? null
   })
+
+  const virtualize = renderedChunks.length > VIRTUAL_PREVIEW_THRESHOLD
+  const virtualLayout = useMemo(
+    () => virtualize ? buildVirtualPreviewLayout(renderedChunks, measuredHeightsRef.current, viewport.width) : null,
+    [renderedChunks, measureVersion, viewport.width, virtualize],
+  )
+  virtualLayoutRef.current = virtualLayout ?? EMPTY_VIRTUAL_LAYOUT
+  const virtualRange = useMemo(
+    () => virtualLayout
+      ? getVirtualPreviewRange(virtualLayout, Math.max(0, viewport.scrollTop - viewport.contentTop), viewport.height)
+      : null,
+    [virtualLayout, viewport.contentTop, viewport.height, viewport.scrollTop],
+  )
+  const virtualStart = virtualRange?.start ?? 0
+  const virtualEnd = virtualRange?.end ?? renderedChunks.length
+  const visibleChunks = virtualRange ? renderedChunks.slice(virtualStart, virtualEnd) : renderedChunks
+
+  const notifyMeasured = useCallback((key: string, height: number) => {
+    if (!Number.isFinite(height) || height <= 0) return
+    const layout = virtualLayoutRef.current
+    const index = layout.indexByKey.get(key)
+    if (index === undefined) return
+    const previous = measuredHeightsRef.current.get(key) ?? layout.heights[index]
+    const delta = height - previous
+    if (Math.abs(delta) < 0.5) return
+
+    measuredHeightsRef.current.set(key, height)
+    const scroller = contentRef.current?.parentElement
+    if (scroller && layout.offsets[index] <= scroller.scrollTop - viewportRef.current.contentTop + 1) {
+      scroller.scrollTop += delta
+    }
+    measureVersionRef.current += 1
+    setMeasureVersion(measureVersionRef.current)
+  }, [])
+
+  useEffect(() => {
+    measuredHeightsRef.current.clear()
+    lastVirtualWidthRef.current = 0
+    measureVersionRef.current += 1
+    setMeasureVersion(measureVersionRef.current)
+  }, [activeFileId])
+
+  useEffect(() => {
+    if (!virtualize) return
+    const content = contentRef.current
+    const scroller = content?.parentElement
+    if (!content || !scroller) return
+
+    let frame = 0
+    const update = () => {
+      frame = 0
+      const next = {
+        scrollTop: scroller.scrollTop,
+        height: scroller.clientHeight,
+        width: content.clientWidth,
+        contentTop: content.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop,
+      }
+      const previous = viewportRef.current
+      if (previous.scrollTop === next.scrollTop && previous.height === next.height &&
+        previous.width === next.width && previous.contentTop === next.contentTop) return
+      viewportRef.current = next
+      setViewport(next)
+    }
+    const schedule = () => {
+      if (frame) return
+      frame = requestAnimationFrame(update)
+    }
+
+    update()
+    scroller.addEventListener("scroll", schedule, { passive: true })
+    const observer = new ResizeObserver(schedule)
+    observer.observe(scroller)
+    observer.observe(content)
+    window.addEventListener("resize", schedule)
+    return () => {
+      if (frame) cancelAnimationFrame(frame)
+      scroller.removeEventListener("scroll", schedule)
+      observer.disconnect()
+      window.removeEventListener("resize", schedule)
+    }
+  }, [activeFileId, virtualize])
+
+  useEffect(() => {
+    if (!virtualize) {
+      lastVirtualWidthRef.current = viewport.width
+      return
+    }
+    if (viewport.width <= 0) return
+    const previousWidth = lastVirtualWidthRef.current
+    lastVirtualWidthRef.current = viewport.width
+    if (previousWidth > 0 && Math.abs(previousWidth - viewport.width) > 0.5) {
+      measuredHeightsRef.current.clear()
+      measureVersionRef.current += 1
+      setMeasureVersion(measureVersionRef.current)
+    }
+  }, [viewport.width, virtualize])
 
   const cancelScheduledChunkRender = useCallback(() => {
     chunkRenderTokenRef.current += 1
@@ -334,7 +474,7 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
     mermaidDivs.forEach((div) => observer.observe(div))
 
     return () => observer.disconnect()
-  }, [renderedChunks])
+  }, [renderedChunks, virtualEnd, virtualStart])
 
   const enqueueChunkRender = useCallback(
     (requestId: number, chunks: MarkdownRenderPatchChunk[]) => {
@@ -566,6 +706,30 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
     else renderDebounceTimerRef.current = window.setTimeout(render, 220)
   }, [activeFileId, activeFilePath, content, deferredContent, isWorkerReady, cancelScheduledChunkRender, enqueueChunkRender])
 
+  useEffect(() => {
+    if (!virtualize || !virtualLayout) return
+    return registerPreviewNavigation({
+      scrollToSourceLine(lineIndex) {
+        const scroller = contentRef.current?.parentElement
+        if (!scroller || renderedChunks.length === 0) return false
+        let index = renderedChunks.findIndex((chunk) => chunk.sourceLine === lineIndex)
+        if (index < 0) index = renderedChunks.findIndex((chunk) => chunk.sourceLine >= lineIndex)
+        if (index < 0) index = renderedChunks.length - 1
+        const layout = virtualLayoutRef.current
+        const top = layout.offsets[index] + layout.heights[index] / 2 - scroller.clientHeight / 2
+        scroller.scrollTo({ top: Math.max(0, top), behavior: "smooth" })
+        return true
+      },
+      sourceLineAtScrollTop() {
+        const scroller = contentRef.current?.parentElement
+        if (!scroller) return null
+        const y = Math.max(0, scroller.scrollTop - viewportRef.current.contentTop + 24)
+        const index = findVirtualPreviewIndexAtOffset(virtualLayoutRef.current.offsets, y)
+        return renderedChunks[index]?.sourceLine ?? null
+      },
+    })
+  }, [renderedChunks, virtualize, virtualLayout])
+
   const isRenderLoading = isRendering || isPending
 
   function openRenderedTarget(target: string) {
@@ -629,13 +793,21 @@ export function MarkdownRenderer({ content, className }: MarkdownRendererProps) 
             正在渲染预览...
           </div>
         ) : null}
-        {renderedChunks.map((chunk) => (
+        {virtualLayout && virtualRange ? (
+          <div aria-hidden="true" style={{ height: virtualLayout.offsets[virtualStart] }} />
+        ) : null}
+        {visibleChunks.map((chunk) => (
           <PreviewChunk
             key={chunk.key}
+            chunkKey={chunk.key}
             sourceLine={chunk.sourceLine}
             html={chunk.html}
+            onMeasured={virtualize ? notifyMeasured : undefined}
           />
         ))}
+        {virtualLayout && virtualRange ? (
+          <div aria-hidden="true" style={{ height: virtualLayout.total - virtualLayout.offsets[virtualEnd] }} />
+        ) : null}
       </div>
       {previewImage && (
         <ImageLightbox

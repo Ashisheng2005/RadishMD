@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { parseMarkdownHeadings, type MarkdownHeading } from "@/lib/heading-utils"
 import { useEditorStore } from "@/lib/editor-store"
 import { useDebouncedDocumentContent } from "@/hooks/use-debounced-value"
+import { previewSourceLineAtScrollTop } from "@/lib/preview-navigation"
 import { jumpToHeading, measureTextareaLineTop } from "./outline"
 
 const HIT = 12
 const PREFERRED_STEP = 20
 const TRACK_TOP = 40
 const TRACK_BOTTOM = 32
+const MAX_SECTION_TICKS = 120
 
 function sectionHeadings(content: string) {
   return parseMarkdownHeadings(content).filter((heading) => heading.level <= 2)
@@ -15,6 +17,16 @@ function sectionHeadings(content: string) {
 
 function lineCountOf(content: string) {
   return content.replace(/\r\n?/g, "\n").split("\n").length
+}
+
+function sampleHeadings(headings: MarkdownHeading[]) {
+  if (headings.length <= MAX_SECTION_TICKS) return headings
+  // Dense rails already overlap their hit targets; rendering thousands of invisible buttons
+  // only adds DOM/Fiber memory. Keep representative ticks while Outline still lists every heading.
+  const lastIndex = headings.length - 1
+  return Array.from({ length: MAX_SECTION_TICKS }, (_, index) => (
+    headings[Math.round((index / (MAX_SECTION_TICKS - 1)) * lastIndex)]
+  ))
 }
 
 function findScroller(
@@ -55,6 +67,16 @@ function placeTops(headings: MarkdownHeading[], lines: number, height: number) {
 }
 
 function activeFromScroll(scroller: HTMLElement, headings: MarkdownHeading[], lines: number) {
+  const virtualMarker = previewSourceLineAtScrollTop(scroller.scrollTop)
+  if (virtualMarker !== null) {
+    let active = headings[0]?.lineIndex ?? -1
+    for (const heading of headings) {
+      if (heading.lineIndex <= virtualMarker) active = heading.lineIndex
+      else break
+    }
+    return active
+  }
+
   const threshold = scroller.getBoundingClientRect().top + 24
   let active = headings[0]?.lineIndex ?? -1
   let found = false
@@ -95,6 +117,7 @@ export function SectionRail() {
   const activeFileId = useEditorStore((state) => state.activeFileId)
   const debouncedContent = useDebouncedDocumentContent(!isOutlineOpen, 180, activeFileId)
   const headings = useMemo(() => sectionHeadings(debouncedContent), [debouncedContent])
+  const renderedHeadings = useMemo(() => sampleHeadings(headings), [headings])
   const lines = useMemo(() => lineCountOf(debouncedContent), [debouncedContent])
   const [scroller, setScroller] = useState<HTMLElement | null>(null)
   const [canScroll, setCanScroll] = useState(false)
@@ -114,8 +137,15 @@ export function SectionRail() {
   const labelOpenRef = useRef(false)
   const sourceMode = editMode === "split" && splitViewMode === "editor"
   const visible = !isOutlineOpen && contentType !== "pdf" && headings.length >= 2 && canScroll
-  const tops = placeTops(headings, lines, Math.max(0, railHeight - TRACK_TOP - TRACK_BOTTOM))
+  const tops = placeTops(renderedHeadings, lines, Math.max(0, railHeight - TRACK_TOP - TRACK_BOTTOM))
     .map((top) => top + TRACK_TOP)
+  let activeDisplayIndex = -1
+  for (let index = renderedHeadings.length - 1; index >= 0; index -= 1) {
+    if (renderedHeadings[index].lineIndex <= activeLine) {
+      activeDisplayIndex = index
+      break
+    }
+  }
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)")
@@ -274,7 +304,7 @@ export function SectionRail() {
 
   if (!mounted) return null
 
-  const hoverHeading = hoverIndex === null ? null : headings[hoverIndex]
+  const hoverHeading = hoverIndex === null ? null : renderedHeadings[hoverIndex]
   const hoverTop = hoverIndex === null ? 0 : tops[hoverIndex] ?? 0
   const labelTop = Math.min(Math.max(16, hoverTop + HIT / 2), Math.max(16, railHeight - 16))
 
@@ -303,8 +333,8 @@ export function SectionRail() {
           {hoverHeading.text}
         </div>
       )}
-      {headings.map((heading, index) => {
-        const active = heading.lineIndex === activeLine
+      {renderedHeadings.map((heading, index) => {
+        const active = index === activeDisplayIndex
         const hovered = index === hoverIndex
         const pressed = heading.lineIndex === pressedLine
         const width = heading.level === 1 ? (active ? 20 : 16) : (active ? 14 : 10)

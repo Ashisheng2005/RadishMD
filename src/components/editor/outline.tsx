@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils"
 import { useEditorStore } from "@/lib/editor-store"
 import { parseMarkdownHeadings, type MarkdownHeading } from "@/lib/heading-utils"
 import { useDebouncedDocumentContent } from "@/hooks/use-debounced-value"
+import { scrollPreviewToSourceLine } from "@/lib/preview-navigation"
 
 function findScrollContainer(element: HTMLElement): HTMLElement | null {
   let current: HTMLElement | null = element.parentElement
@@ -46,6 +47,7 @@ function scrollElementToContainerCenter(element: HTMLElement) {
 }
 
 function scrollRenderedHeadingIntoView(lineIndex: number, attempt = 0) {
+  if (scrollPreviewToSourceLine(lineIndex)) return
   const headingBlocks = Array.from(
     document.querySelectorAll(`[data-source-line="${lineIndex}"]`)
   ) as HTMLElement[]
