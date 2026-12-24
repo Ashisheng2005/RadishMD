@@ -132,7 +132,11 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
 
   useEffect(() => {
     const load = () => {
-      void loadAiConfig().then(setConfig)
+      void loadAiConfig()
+        .then(setConfig)
+        .catch((error) => {
+          console.warn("[RadishMD][ai] load config failed", error)
+        })
     }
     load()
     window.addEventListener("radishmd-ai-config", load)

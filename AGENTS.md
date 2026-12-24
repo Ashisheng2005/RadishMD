@@ -73,12 +73,14 @@ PDF does not use `write_file_atomic`. Windows: `ICoreWebView2_7::PrintToPdf`. ma
 
 ## Persistence
 
-Canonical files sit next to the executable, not in the OS app-data dir:
+Canonical files live in the resolver-selected storage directory. At startup, `init_storage_directory` probes `{exe_dir}/data` first and uses it when writable; if the executable directory is read-only (for example a Linux deb installed under `/usr/bin`), it falls back to `{app_data_dir}/data` (on Ubuntu `~/.local/share/radishtools.radishmd.fun/data`). The resolved directory is cached in `STORAGE_DIRECTORY`; every load/save and `chats.db` must use `relative_storage_path` so they never split across locations.
 
-- `{exe_dir}/data/settings.json` — `version`, `theme`, `tabSize`, `pasteClipboardUrlOnLink`, `contentMargin`
-- `{exe_dir}/data/session.json` — open roots, active path, expanded folders, scroll percents, sidebar/outline, `editMode`, `splitViewMode`, optional `openFilePaths`
+- `<storage_dir>/settings.json` — `version`, `theme`, `tabSize`, `pasteClipboardUrlOnLink`, `contentMargin`
+- `<storage_dir>/session.json` — open roots, active path, expanded folders, scroll percents, sidebar/outline, `editMode`, `splitViewMode`, optional `openFilePaths`
+- `<storage_dir>/ai.json` — model provider configuration
+- `<storage_dir>/chats.db` — saved sidebar conversations
 
-`tauri dev` writes them under `src-tauri/target/debug/data/`. A missing software-dir file is copied once from the legacy app-data path. Saves go through `load_*` / `save_*` commands (atomic, queued). Do not write these files from the frontend.
+`tauri dev` writes them under `src-tauri/target/debug/data/`. A missing storage-dir file is copied once from legacy locations (`{exe_dir}/data/` and `{app_data_dir}/`). Saves go through `load_*` / `save_*` commands (atomic, queued). Do not write these files from the frontend.
 
 `localStorage` keys `radishmd.theme`, `radishmd.tabSize`, `radishmd.pasteClipboardUrlOnLink`, and `radishmd.contentMargin` are a first-paint cache only. `index.html` reads the theme key before React and still accepts an old Zustand `{state:{theme}}` blob. The settings file wins on hydrate. A missing `pasteClipboardUrlOnLink` means false. A missing `contentMargin` means 10.
 

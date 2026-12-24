@@ -15,13 +15,22 @@ function errorText(error: unknown) {
 
 export function AiSettings() {
   const [config, setConfig] = useState<AiConfig | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [editing, setEditing] = useState<AiProvider | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [status, setStatus] = useState<Record<string, string>>({})
   const desktop = isTauriRuntime()
 
   const reload = () => {
-    void loadAiConfig().then(setConfig)
+    setLoadError(null)
+    void loadAiConfig()
+      .then((next) => {
+        setConfig(next)
+        setLoadError(null)
+      })
+      .catch((error) => {
+        setLoadError(errorText(error))
+      })
   }
 
   useEffect(() => {
@@ -72,7 +81,15 @@ export function AiSettings() {
   }
 
   if (!desktop) return <p className="text-sm text-muted-foreground">需要桌面版</p>
-  if (!config) return <p className="text-sm text-muted-foreground">正在读取配置</p>
+  if (!config) {
+    if (!loadError) return <p className="text-sm text-muted-foreground">正在读取配置</p>
+    return (
+      <div className="space-y-2">
+        <p className="text-sm text-destructive">读取配置失败：{loadError}</p>
+        <Button type="button" size="sm" variant="outline" onClick={reload}>重试</Button>
+      </div>
+    )
+  }
 
   return (
     <div className="max-w-lg space-y-3">

@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, LazyLock, Mutex,
+    Arc, LazyLock, Mutex, OnceLock,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
@@ -21,7 +21,8 @@ mod export_pdf;
 const GITHUB_OWNER: &str = "Ashisheng2005";
 const GITHUB_REPO: &str = "RadishMD";
 const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "radishmd://update-download-progress";
-/// Relative directory created under the software directory (the folder that contains the executable).
+/// Relative directory created under the software directory or, when that is not
+/// writable, under the OS app-data directory.
 const RELATIVE_STORAGE_DIR: &str = "data";
 const SESSION_FILE_NAME: &str = "session.json";
 const SETTINGS_FILE_NAME: &str = "settings.json";
@@ -92,6 +93,10 @@ static PENDING_OPENED_FILES: LazyLock<Mutex<Vec<String>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
 static CLOSE_CONFIRMED: AtomicBool = AtomicBool::new(false);
+
+/// Resolved once at startup so every load, save, and the chat database use the
+/// same directory instead of mixing executable-dir and app-data files.
+static STORAGE_DIRECTORY: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
 #[derive(Default)]
 struct DownloadCancellationRegistry {
@@ -441,12 +446,72 @@ fn software_directory() -> Result<PathBuf, String> {
         .ok_or_else(|| "无法定位软件目录".to_string())
 }
 
-fn relative_storage_path(file_name: &str) -> Result<PathBuf, String> {
-    let relative_dir = PathBuf::from(RELATIVE_STORAGE_DIR);
-    let directory = software_directory()?.join(relative_dir);
+fn ensure_writable_directory(directory: &Path) -> Result<(), String> {
+    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let probe = directory.join(format!(
+        ".radishmd-write-test-{}-{}.tmp",
+        std::process::id(),
+        nonce
+    ));
+    match fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn init_storage_directory(app: &tauri::AppHandle) {
+    let result = (|| {
+        let mut errors = Vec::new();
+        if let Ok(exe_dir) = software_directory() {
+            let preferred = exe_dir.join(RELATIVE_STORAGE_DIR);
+            match ensure_writable_directory(&preferred) {
+                Ok(()) => return Ok(preferred),
+                Err(error) => errors.push(format!("{}: {error}", preferred.display())),
+            }
+        }
+        if let Ok(app_data_dir) = app.path().app_data_dir() {
+            let fallback = app_data_dir.join(RELATIVE_STORAGE_DIR);
+            match ensure_writable_directory(&fallback) {
+                Ok(()) => {
+                    eprintln!(
+                        "[RadishMD][storage] using app-data directory {}",
+                        fallback.display()
+                    );
+                    return Ok(fallback);
+                }
+                Err(error) => errors.push(format!("{}: {error}", fallback.display())),
+            }
+        }
+        Err(format!("无法确定可写存储目录: {}", errors.join("; ")))
+    })();
+    let _ = STORAGE_DIRECTORY.set(result);
+}
+
+fn storage_directory() -> Result<PathBuf, String> {
+    match STORAGE_DIRECTORY.get() {
+        Some(Ok(directory)) => Ok(directory.clone()),
+        Some(Err(error)) => Err(error.clone()),
+        None => Err("存储目录尚未初始化".to_string()),
+    }
+}
+
+pub(crate) fn relative_storage_path(file_name: &str) -> Result<PathBuf, String> {
+    let directory = storage_directory()?;
     fs::create_dir_all(&directory).map_err(|error| {
         format!(
-            "无法在软件目录创建相对目录 {}: {}",
+            "无法创建存储目录 {}: {}",
             directory.display(),
             error
         )
@@ -462,30 +527,53 @@ fn read_optional_text(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+fn legacy_storage_candidates(app: &tauri::AppHandle, file_name: &str) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe_dir) = software_directory() {
+        candidates.push(exe_dir.join(RELATIVE_STORAGE_DIR).join(file_name));
+    }
+    if let Ok(app_data_dir) = app.path().app_data_dir() {
+        candidates.push(app_data_dir.join(file_name));
+    }
+    candidates
+}
+
 pub(crate) fn load_storage_file(app: &tauri::AppHandle, file_name: &str) -> Result<Option<String>, String> {
     let path = relative_storage_path(file_name)?;
     if let Some(content) = read_optional_text(&path)? {
         return Ok(Some(content));
     }
 
-    let Ok(legacy_dir) = app.path().app_data_dir() else {
-        return Ok(None);
-    };
-    let legacy_path = legacy_dir.join(file_name);
-    let Some(legacy) = read_optional_text(&legacy_path)? else {
-        return Ok(None);
-    };
-
-    match atomic_write_text(&path, &legacy) {
-        Ok(()) => eprintln!(
-            "[RadishMD][storage] migrated {file_name} into software directory {}",
-            path.display()
-        ),
-        Err(error) => eprintln!(
-            "[RadishMD][storage] failed to migrate {file_name} into software directory: {error}"
-        ),
+    for legacy_path in legacy_storage_candidates(app, file_name) {
+        if legacy_path == path {
+            continue;
+        }
+        let legacy = match read_optional_text(&legacy_path) {
+            Ok(Some(content)) => content,
+            Ok(None) => continue,
+            Err(error) => {
+                eprintln!(
+                    "[RadishMD][storage] failed to read legacy {file_name} from {}: {error}",
+                    legacy_path.display()
+                );
+                continue;
+            }
+        };
+        match atomic_write_text(&path, &legacy) {
+            Ok(()) => eprintln!(
+                "[RadishMD][storage] migrated {file_name} from {} into {}",
+                legacy_path.display(),
+                path.display()
+            ),
+            Err(error) => eprintln!(
+                "[RadishMD][storage] failed to migrate {file_name} from {} into {}: {error}",
+                legacy_path.display(),
+                path.display()
+            ),
+        }
+        return Ok(Some(legacy));
     }
-    Ok(Some(legacy))
+    Ok(None)
 }
 
 pub(crate) fn save_storage_file(file_name: &str, content: &str) -> Result<(), String> {
@@ -1028,6 +1116,7 @@ pub fn run() {
             chat_store::chat_delete
         ])
         .setup(|app| {
+            init_storage_directory(app.handle());
             let window = app.get_webview_window("main").unwrap();
             window.set_title("RadishMD").ok();
 
