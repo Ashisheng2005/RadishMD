@@ -337,6 +337,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     })
     stopRef.current = resolveStop
     const level = active.model.reasoning ? thinking : "off"
+    const customSystemPrompt = config?.customSystemPrompt ?? ""
     const history = [...historyRef.current, { role: "user" as const, content: userMessageContent(typed, quote) }]
     historyRef.current = history
     let requestStarted = false
@@ -351,6 +352,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
         history,
         stopped,
         isStopped: () => cancelledRef.current,
+        customSystemPrompt,
         onRequest: (requestId) => {
           requestStarted = true
           requestRef.current = requestId

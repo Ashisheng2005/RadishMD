@@ -60,6 +60,7 @@ function fromLegacy(raw: string): AiConfig {
     version: 2,
     activeModelId: active ? modelKey(active.id, active.modelName) : null,
     providers,
+    customSystemPrompt: "",
   }
 }
 
@@ -74,7 +75,8 @@ export function parseAiConfig(raw: string | null | undefined): AiConfig {
     const activeModelId = providers.some((provider) => provider.models.some((model) => modelKey(provider.id, model.id) === body.activeModelId))
       ? body.activeModelId ?? null
       : null
-    return { version: 2, activeModelId, providers }
+    const customSystemPrompt = typeof body.customSystemPrompt === "string" ? body.customSystemPrompt : ""
+    return { version: 2, activeModelId, providers, customSystemPrompt }
   } catch {
     return emptyAiConfig()
   }

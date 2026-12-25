@@ -24,6 +24,7 @@ export interface AiConfig {
   version: 2
   activeModelId: string | null
   providers: AiProvider[]
+  customSystemPrompt: string
 }
 
 export interface ToolCall {
@@ -69,7 +70,7 @@ export interface ContextUsage {
 export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high", "max"]
 
 export function emptyAiConfig(): AiConfig {
-  return { version: 2, activeModelId: null, providers: [] }
+  return { version: 2, activeModelId: null, providers: [], customSystemPrompt: "" }
 }
 
 export function modelKey(providerId: string, modelId: string) {

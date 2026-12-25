@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core"
 import { streamProvider, type FinishReason } from "./protocols"
+import { buildConversationMessages } from "./system-prompt"
 import type { AiProvider, ChatExtra, ChatMessage, ContextUsage, ThinkingLevel, ToolCall } from "./types"
 import { runTool, type ToolResult } from "./tools"
 
-const SYSTEM_PROMPT = "用户消息里的 [文件名:行号] 是编辑器选区。需要选区以外的内容时调用 read_document，不要编造未读到的正文。"
 const MAX_TOOL_ROUNDS = 4
 
 export interface StreamResult {
@@ -103,8 +103,9 @@ export async function runConversation(options: {
   isStopped: () => boolean
   onRequest: (requestId: string) => void
   onUsage?: (usage: ContextUsage) => void
+  customSystemPrompt?: string
 }) {
-  const messages: ChatMessage[] = [{ role: "system", content: SYSTEM_PROMPT }, ...options.history]
+  const messages = buildConversationMessages(options.history, options.customSystemPrompt)
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     const requestId = crypto.randomUUID()
     options.onRequest(requestId)
