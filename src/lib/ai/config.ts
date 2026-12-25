@@ -93,6 +93,19 @@ export async function saveAiConfig(config: AiConfig) {
   await invoke("save_ai_config", { content: JSON.stringify({ ...config, version: 2 }) })
 }
 
+let configUpdateQueue: Promise<unknown> = Promise.resolve()
+
+export function updateAiConfig(update: (current: AiConfig) => AiConfig): Promise<AiConfig> {
+  const write = configUpdateQueue.catch(() => undefined).then(async () => {
+    const current = await loadAiConfig()
+    const next = update(current)
+    await saveAiConfig(next)
+    return next
+  })
+  configUpdateQueue = write
+  return write
+}
+
 export async function envPresent(name: string) {
   if (!isTauriRuntime() || !name) return false
   return invoke<boolean>("ai_env_present", { name })

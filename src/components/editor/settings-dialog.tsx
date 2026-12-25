@@ -37,6 +37,7 @@ export function SettingsDialog({
   preferredSection,
 }: SettingsDialogProps) {
   const [section, setSection] = useState<SettingsSection>("appearance")
+  const [pendingSystemPrompt, setPendingSystemPrompt] = useState<string | null>(null)
   useEffect(() => {
     if (preferredSection) setSection(preferredSection)
   }, [preferredSection])
@@ -96,7 +97,10 @@ export function SettingsDialog({
               {section === "models" && (
                 <>
                   <SectionHeading title="模型" description="支持 OpenAI、Anthropic、Gemini 协议，可保存多个提供商并测试连接。" />
-                  <AiSettings />
+                  <AiSettings
+                    pendingSystemPrompt={pendingSystemPrompt}
+                    onPendingSystemPromptChange={setPendingSystemPrompt}
+                  />
                 </>
               )}
               {section === "about" && (

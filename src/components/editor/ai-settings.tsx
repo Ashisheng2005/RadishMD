@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
-import { loadAiConfig, saveAiConfig } from "@/lib/ai/config"
+import { loadAiConfig, updateAiConfig } from "@/lib/ai/config"
 import { probeProvider } from "@/lib/ai/protocols"
 import { isTauriRuntime } from "@/lib/runtime"
 import { modelKey, type AiConfig, type AiProvider } from "@/lib/ai/types"
@@ -16,13 +16,18 @@ function errorText(error: unknown) {
   return "请求失败"
 }
 
-export function AiSettings() {
+export function AiSettings({
+  pendingSystemPrompt,
+  onPendingSystemPromptChange,
+}: {
+  pendingSystemPrompt: string | null
+  onPendingSystemPromptChange: Dispatch<SetStateAction<string | null>>
+}) {
   const [config, setConfig] = useState<AiConfig | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [editing, setEditing] = useState<AiProvider | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [status, setStatus] = useState<Record<string, string>>({})
-  const [systemPromptDraft, setSystemPromptDraft] = useState("")
   const [savingSystemPrompt, setSavingSystemPrompt] = useState(false)
   const desktop = isTauriRuntime()
 
@@ -31,7 +36,6 @@ export function AiSettings() {
     void loadAiConfig()
       .then((next) => {
         setConfig(next)
-        setSystemPromptDraft(next.customSystemPrompt)
         setLoadError(null)
       })
       .catch((error) => {
@@ -43,33 +47,38 @@ export function AiSettings() {
     reload()
   }, [])
 
-  const persist = async (next: AiConfig) => {
-    await saveAiConfig(next)
+  const persist = async (update: (current: AiConfig) => AiConfig) => {
+    const next = await updateAiConfig(update)
     setConfig(next)
     window.dispatchEvent(new Event("radishmd-ai-config"))
+    return next
   }
 
   const saveProvider = async (provider: AiProvider) => {
     if (!config) return
-    const exists = config.providers.some((item) => item.id === provider.id)
-    if (!editing && exists) throw new Error(`提供商 ID「${provider.id}」已存在，请更换 ID`)
-    const providers = exists
-      ? config.providers.map((item) => item.id === provider.id ? provider : item)
-      : [...config.providers, provider]
-    const activeModelId = config.activeModelId && providers.some((item) => item.models.some((model) => modelKey(item.id, model.id) === config.activeModelId))
-      ? config.activeModelId
-      : modelKey(provider.id, provider.models[0].id)
-    await persist({ ...config, activeModelId, providers })
+    await persist((current) => {
+      const exists = current.providers.some((item) => item.id === provider.id)
+      if (!editing && exists) throw new Error(`提供商 ID「${provider.id}」已存在，请更换 ID`)
+      const providers = exists
+        ? current.providers.map((item) => item.id === provider.id ? provider : item)
+        : [...current.providers, provider]
+      const activeModelId = current.activeModelId && providers.some((item) => item.models.some((model) => modelKey(item.id, model.id) === current.activeModelId))
+        ? current.activeModelId
+        : modelKey(provider.id, provider.models[0].id)
+      return { ...current, activeModelId, providers }
+    })
   }
 
   const removeProvider = async (id: string) => {
     if (!config) return
-    const providers = config.providers.filter((item) => item.id !== id)
-    const activeModelId = providers.some((item) => item.models.some((model) => modelKey(item.id, model.id) === config.activeModelId))
-      ? config.activeModelId
-      : providers[0]?.models[0] ? modelKey(providers[0].id, providers[0].models[0].id) : null
     try {
-      await persist({ ...config, activeModelId, providers })
+      await persist((current) => {
+        const providers = current.providers.filter((item) => item.id !== id)
+        const activeModelId = providers.some((item) => item.models.some((model) => modelKey(item.id, model.id) === current.activeModelId))
+          ? current.activeModelId
+          : providers[0]?.models[0] ? modelKey(providers[0].id, providers[0].models[0].id) : null
+        return { ...current, activeModelId, providers }
+      })
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "保存模型配置失败")
     }
@@ -77,9 +86,11 @@ export function AiSettings() {
 
   const saveSystemPrompt = async () => {
     if (!config) return
+    const savedDraft = systemPromptDraft
     setSavingSystemPrompt(true)
     try {
-      await persist({ ...config, customSystemPrompt: systemPromptDraft })
+      await persist((current) => ({ ...current, customSystemPrompt: savedDraft }))
+      onPendingSystemPromptChange((current) => current === savedDraft ? null : current)
       toast.success("系统提示词已保存")
     } catch (error) {
       toast.error(errorText(error))
@@ -88,6 +99,7 @@ export function AiSettings() {
     }
   }
 
+  const systemPromptDraft = pendingSystemPrompt ?? config?.customSystemPrompt ?? ""
   const systemPromptDirty = config !== null && systemPromptDraft !== config.customSystemPrompt
 
   const testProvider = async (provider: AiProvider) => {
@@ -126,7 +138,7 @@ export function AiSettings() {
           maxLength={SYSTEM_PROMPT_MAX_LENGTH}
           placeholder="例如：请使用简洁、专业的中文回答，先给结论再说明原因。"
           className="min-h-24 resize-y bg-background text-sm"
-          onChange={(event) => setSystemPromptDraft(event.target.value)}
+          onChange={(event) => onPendingSystemPromptChange(event.target.value)}
         />
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-muted-foreground">
@@ -138,7 +150,7 @@ export function AiSettings() {
               size="sm"
               variant="outline"
               disabled={!systemPromptDraft || savingSystemPrompt}
-              onClick={() => setSystemPromptDraft("")}
+              onClick={() => onPendingSystemPromptChange("")}
             >
               清空
             </Button>

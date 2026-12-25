@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cancelChat, runConversation } from "@/lib/ai/chat"
 import { DEFAULT_CONTEXT_WINDOW } from "@/lib/ai/catalog"
 import type { ChatMessage } from "@/lib/ai/types"
-import { loadAiConfig, saveAiConfig } from "@/lib/ai/config"
+import { loadAiConfig, updateAiConfig } from "@/lib/ai/config"
 import { deleteChat, listChats, loadChat, saveChat, type ChatSummary } from "@/lib/ai/history"
 import { captureSelection, userMessageContent } from "@/lib/ai/selection"
 import { renderMathInHtml } from "@/components/editor/markdown-renderer"
@@ -34,7 +34,7 @@ const INPUT_SINGLE_LINE_HEIGHT = INPUT_LINE_HEIGHT + INPUT_VERTICAL_PADDING
 const INPUT_THREE_LINE_HEIGHT = INPUT_LINE_HEIGHT * 3 + INPUT_VERTICAL_PADDING
 
 function contextLimit(value: string) {
-  const match = value.trim().toLowerCase().match(/(\d+(?:\.\d+)?)\s*([km])?/)
+  const match = value.trim().toLowerCase().replace(/[,_\s]/g, "").match(/(\d+(?:\.\d+)?)([km])?/)
   if (!match) return null
   const amount = Number(match[1])
   if (!Number.isFinite(amount) || amount <= 0) return null
@@ -137,6 +137,17 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     setUsage(next)
   }
 
+  const saveActiveModel = async (id: string) => {
+    try {
+      const next = await updateAiConfig((current) => (
+        findActiveModel(current, id) ? { ...current, activeModelId: id } : current
+      ))
+      setConfig(next)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "保存模型选择失败")
+    }
+  }
+
   useEffect(() => {
     const load = () => {
       void loadAiConfig()
@@ -169,10 +180,9 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
       return
     }
     setModelMissing(false)
-    if (current.activeModelId !== modelKey) {
-      const next = { ...current, activeModelId: modelKey }
-      setConfig(next)
-      void saveAiConfig(next).catch((error) => toast.error(error instanceof Error ? error.message : "保存模型选择失败"))
+    if (modelKey && current.activeModelId !== modelKey) {
+      setConfig({ ...current, activeModelId: modelKey })
+      void saveActiveModel(modelKey)
     }
     if (!found.model.reasoning) setThinking("off")
   }
@@ -227,10 +237,9 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
 
   const rememberModel = (id: string) => {
     if (!config) return
-    const next = { ...config, activeModelId: id }
-    setConfig(next)
-    void saveAiConfig(next).catch((error) => toast.error(error instanceof Error ? error.message : "保存模型选择失败"))
-    const picked = findActiveModel(next)
+    setConfig({ ...config, activeModelId: id })
+    void saveActiveModel(id)
+    const picked = findActiveModel(config, id)
     if (picked && !picked.model.reasoning) setThinking("off")
     savedModelKey.current = id
     waitingForConfig.current = false
