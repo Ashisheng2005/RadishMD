@@ -107,7 +107,8 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
   const [pendingDelete, setPendingDelete] = useState<ChatSummary | null>(null)
   const [modelMissing, setModelMissing] = useState(false)
   const [openReasoning, setOpenReasoning] = useState<Record<string, boolean>>({})
-  const [draftWrapped, setDraftWrapped] = useState(false)
+  const [draftMultiline, setDraftMultiline] = useState(false)
+  const [draftFocused, setDraftFocused] = useState(false)
   const anchored = useRef(new Set<string>())
   const draftInputRef = useRef<HTMLTextAreaElement>(null)
   const stopRef = useRef<(() => void) | null>(null)
@@ -202,9 +203,10 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
   const activeKey = active ? modelKey(active.provider.id, active.model.id) : ""
   const activeReasoning = active?.model.reasoning ?? false
 
+  // Keep the expanded height during an edit; IME candidates can shrink the text again.
   useLayoutEffect(() => {
     const input = draftInputRef.current
-    if (!input) return
+    if (!input || !draftFocused || draftMultiline) return
     const previousHeight = input.style.height
     const previousTransition = input.style.transition
     const scrollTop = input.scrollTop
@@ -214,8 +216,14 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     input.style.height = previousHeight
     input.style.transition = previousTransition
     input.scrollTop = scrollTop
-    setDraftWrapped(wrapped)
-  }, [draft, width, activeKey, view, desktop])
+    if (wrapped) {
+      setDraftMultiline(true)
+    }
+  }, [draft, width, activeKey, view, desktop, draftFocused, draftMultiline])
+
+  const resetDraftMultiline = () => {
+    setDraftMultiline(false)
+  }
 
   useEffect(() => {
     if (active && !active.model.reasoning) setThinking("off")
@@ -262,6 +270,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     historyRef.current = []
     commitMessages([])
     setDraft("")
+    resetDraftMultiline()
     chipRef.current = null
     setChip(null)
     rememberUsage(null)
@@ -286,6 +295,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
       historyRef.current = Array.isArray(parsed.wire) ? parsed.wire : []
       commitMessages(Array.isArray(parsed.bubbles) ? parsed.bubbles : [])
       setDraft("")
+      resetDraftMultiline()
       chipRef.current = null
       setChip(null)
       setThinking(asThinking(record.thinking))
@@ -337,6 +347,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
       { id: assistantId, role: "assistant", text: "", reasoning: "", notes: [] },
     ])
     setDraft("")
+    resetDraftMultiline()
     chipRef.current = null
     setChip(null)
     setBusy(true)
@@ -519,7 +530,12 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
             disabled={!active || !desktop}
             placeholder={active ? "输入问题" : "先添加模型"}
             className="block w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-sm leading-5 outline-none transition-[height] duration-200 ease-out motion-reduce:transition-none"
-            style={{ height: draftWrapped ? INPUT_THREE_LINE_HEIGHT : INPUT_SINGLE_LINE_HEIGHT }}
+            style={{ height: draftMultiline ? INPUT_THREE_LINE_HEIGHT : INPUT_SINGLE_LINE_HEIGHT }}
+            onFocus={() => setDraftFocused(true)}
+            onBlur={() => {
+              setDraftFocused(false)
+              resetDraftMultiline()
+            }}
             onKeyDown={(event) => {
               if (event.key !== "Enter") return
               if (event.nativeEvent.isComposing || event.keyCode === 229) return
