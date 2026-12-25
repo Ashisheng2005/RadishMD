@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ArrowUp, Square } from "lucide-react"
 import { toast } from "sonner"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
@@ -27,6 +27,10 @@ interface ChatBubble {
 const LEVELS = THINKING_LEVELS
 const PANEL_MIN = 280
 const PANEL_MAX = 640
+const INPUT_LINE_HEIGHT = 20
+const INPUT_VERTICAL_PADDING = 8
+const INPUT_SINGLE_LINE_HEIGHT = INPUT_LINE_HEIGHT + INPUT_VERTICAL_PADDING
+const INPUT_THREE_LINE_HEIGHT = INPUT_LINE_HEIGHT * 3 + INPUT_VERTICAL_PADDING
 
 function contextLimit(value: string) {
   const match = value.trim().toLowerCase().match(/(\d+(?:\.\d+)?)\s*([km])?/)
@@ -63,7 +67,7 @@ function formatTokens(value: number) {
 function UsageRow({ usage, limit }: { usage: ContextUsage | null; limit: number | null }) {
   const ratio = usage && limit ? Math.round((usage.input / limit) * 100) : null
   return (
-    <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
+    <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] text-muted-foreground">
       <span className="truncate">上下文 {usage ? formatTokens(usage.input) : "—"}</span>
       <span className="truncate">缓存 {usage ? formatTokens(usage.cached) : "—"}</span>
       <span className="truncate">占比 {ratio == null ? "—" : `${ratio}%`}</span>
@@ -102,7 +106,9 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
   const [pendingDelete, setPendingDelete] = useState<ChatSummary | null>(null)
   const [modelMissing, setModelMissing] = useState(false)
   const [openReasoning, setOpenReasoning] = useState<Record<string, boolean>>({})
+  const [draftWrapped, setDraftWrapped] = useState(false)
   const anchored = useRef(new Set<string>())
+  const draftInputRef = useRef<HTMLTextAreaElement>(null)
   const stopRef = useRef<(() => void) | null>(null)
   const requestRef = useRef("")
   const historyRef = useRef<ChatMessage[]>([])
@@ -184,6 +190,22 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
 
   const activeKey = active ? modelKey(active.provider.id, active.model.id) : ""
   const activeReasoning = active?.model.reasoning ?? false
+
+  useLayoutEffect(() => {
+    const input = draftInputRef.current
+    if (!input) return
+    const previousHeight = input.style.height
+    const previousTransition = input.style.transition
+    const scrollTop = input.scrollTop
+    input.style.transition = "none"
+    input.style.height = `${INPUT_SINGLE_LINE_HEIGHT}px`
+    const wrapped = input.scrollHeight > INPUT_SINGLE_LINE_HEIGHT
+    input.style.height = previousHeight
+    input.style.transition = previousTransition
+    input.scrollTop = scrollTop
+    setDraftWrapped(wrapped)
+  }, [draft, width, activeKey, view, desktop])
+
   useEffect(() => {
     if (active && !active.model.reasoning) setThinking("off")
   }, [activeKey, activeReasoning])
@@ -479,10 +501,13 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
             </button>
           )}
           <textarea
+            ref={draftInputRef}
+            rows={1}
             value={draft}
             disabled={!active || !desktop}
             placeholder={active ? "输入问题" : "先添加模型"}
-            className="min-h-16 w-full resize-none bg-transparent px-1 py-1 text-sm outline-none"
+            className="block w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-sm leading-5 outline-none transition-[height] duration-200 ease-out motion-reduce:transition-none"
+            style={{ height: draftWrapped ? INPUT_THREE_LINE_HEIGHT : INPUT_SINGLE_LINE_HEIGHT }}
             onKeyDown={(event) => {
               if (event.key !== "Enter") return
               if (event.nativeEvent.isComposing || event.keyCode === 229) return
