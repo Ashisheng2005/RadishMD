@@ -203,7 +203,9 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
   const activeKey = active ? modelKey(active.provider.id, active.model.id) : ""
   const activeReasoning = active?.model.reasoning ?? false
 
-  // Keep the expanded height during an edit; IME candidates can shrink the text again.
+  // Measure only while single-line. Once expanded, edits no longer re-run this
+  // effect, so IME candidates shrinking the draft cannot collapse it again.
+  const draftToMeasure = draftMultiline ? null : draft
   useLayoutEffect(() => {
     const input = draftInputRef.current
     if (!input || !draftFocused || draftMultiline) return
@@ -219,7 +221,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     if (wrapped) {
       setDraftMultiline(true)
     }
-  }, [draft, width, activeKey, view, desktop, draftFocused, draftMultiline])
+  }, [draftToMeasure, width, activeKey, view, desktop, draftFocused, draftMultiline])
 
   const resetDraftMultiline = () => {
     setDraftMultiline(false)
