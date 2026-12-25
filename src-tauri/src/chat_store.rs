@@ -1,6 +1,11 @@
-use rusqlite::{params, Connection};
+use rusqlite::{backup::Backup, params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 const CHAT_DB: &str = "chats.db";
 
@@ -27,10 +32,74 @@ pub struct ChatRecord {
     pub body: String,
 }
 
-fn with_chats<T>(f: impl FnOnce(&Connection) -> Result<T, rusqlite::Error>) -> Result<T, String> {
+fn migrate_legacy_chat_db(app: &tauri::AppHandle, destination: &Path) -> Result<(), String> {
+    let candidates = super::legacy_storage_candidates(app, CHAT_DB);
+    migrate_chat_db_from(&candidates, destination)
+}
+
+fn migrate_chat_db_from(candidates: &[PathBuf], destination: &Path) -> Result<(), String> {
+    if destination.exists() {
+        return Ok(());
+    }
+    for legacy in candidates {
+        if legacy == destination || !legacy.is_file() {
+            continue;
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let temporary = destination.with_file_name(format!(
+            ".{CHAT_DB}.migrating-{}-{}.tmp",
+            std::process::id(),
+            nonce
+        ));
+        let result = (|| -> Result<(), String> {
+            let source = Connection::open_with_flags(&legacy, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| error.to_string())?;
+            let mut target = Connection::open(&temporary).map_err(|error| error.to_string())?;
+            {
+                let backup =
+                    Backup::new(&source, &mut target).map_err(|error| error.to_string())?;
+                backup
+                    .run_to_completion(100, Duration::from_millis(10), None)
+                    .map_err(|error| error.to_string())?;
+            }
+            drop(target);
+            drop(source);
+            fs::rename(&temporary, destination).map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(()) => {
+                eprintln!(
+                    "[RadishMD][storage] migrated {CHAT_DB} from {} into {}",
+                    legacy.display(),
+                    destination.display()
+                );
+                return Ok(());
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&temporary);
+                eprintln!(
+                    "[RadishMD][storage] failed to migrate {CHAT_DB} from {} into {}: {error}",
+                    legacy.display(),
+                    destination.display()
+                );
+                return Err(format!("迁移旧聊天数据库失败: {error}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn with_chats<T>(
+    app: &tauri::AppHandle,
+    f: impl FnOnce(&Connection) -> Result<T, rusqlite::Error>,
+) -> Result<T, String> {
     let mut guard = CHATS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if guard.is_none() {
         let path = super::relative_storage_path(CHAT_DB)?;
+        migrate_legacy_chat_db(app, &path)?;
         let conn = Connection::open(path).map_err(|error| error.to_string())?;
         conn.query_row("PRAGMA journal_mode=WAL", (), |row| row.get::<_, String>(0))
             .map_err(|error| error.to_string())?;
@@ -66,8 +135,8 @@ fn read_record(row: &rusqlite::Row) -> rusqlite::Result<ChatRecord> {
 }
 
 #[tauri::command]
-pub fn chat_list() -> Result<Vec<ChatListItem>, String> {
-    with_chats(|conn| {
+pub fn chat_list(app: tauri::AppHandle) -> Result<Vec<ChatListItem>, String> {
+    with_chats(&app, |conn| {
         let mut statement = conn.prepare(
             "SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC",
         )?;
@@ -83,8 +152,8 @@ pub fn chat_list() -> Result<Vec<ChatListItem>, String> {
 }
 
 #[tauri::command]
-pub fn chat_load(id: String) -> Result<Option<ChatRecord>, String> {
-    with_chats(|conn| {
+pub fn chat_load(app: tauri::AppHandle, id: String) -> Result<Option<ChatRecord>, String> {
+    with_chats(&app, |conn| {
         match conn.query_row(
             "SELECT id, title, updated_at, model_key, thinking, usage_input, usage_cached, body
              FROM conversations WHERE id = ?1",
@@ -99,11 +168,11 @@ pub fn chat_load(id: String) -> Result<Option<ChatRecord>, String> {
 }
 
 #[tauri::command]
-pub fn chat_save(record: ChatRecord) -> Result<(), String> {
+pub fn chat_save(app: tauri::AppHandle, record: ChatRecord) -> Result<(), String> {
     if record.id.trim().is_empty() || record.body.trim().is_empty() {
         return Err("对话记录不完整".to_string());
     }
-    with_chats(|conn| {
+    with_chats(&app, |conn| {
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO conversations (id, title, updated_at, model_key, thinking, usage_input, usage_cached, body)
@@ -133,9 +202,77 @@ pub fn chat_save(record: ChatRecord) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn chat_delete(id: String) -> Result<(), String> {
-    with_chats(|conn| {
+pub fn chat_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    with_chats(&app, |conn| {
         conn.execute("DELETE FROM conversations WHERE id = ?1", [&id])?;
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "radishmd-chat-test-{name}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn migrates_a_legacy_chat_database() {
+        let root = temp_root("migration");
+        let legacy = root.join("legacy.db");
+        let destination = root.join("data").join(CHAT_DB);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        let source = Connection::open(&legacy).unwrap();
+        source
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+                 INSERT INTO conversations (id, title) VALUES ('one', '旧对话');",
+            )
+            .unwrap();
+
+        migrate_chat_db_from(&[legacy], &destination).unwrap();
+        drop(source);
+
+        let migrated = Connection::open(&destination).unwrap();
+        let title: String = migrated
+            .query_row(
+                "SELECT title FROM conversations WHERE id = 'one'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "旧对话");
+        drop(migrated);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_migration_does_not_leave_an_empty_database() {
+        let root = temp_root("failure");
+        let legacy = root.join("legacy.db");
+        let destination = root.join("data").join(CHAT_DB);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::write(&legacy, b"not a sqlite database").unwrap();
+
+        assert!(migrate_chat_db_from(&[legacy], &destination).is_err());
+        assert!(!destination.exists());
+        let leftovers = fs::read_dir(destination.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".migrating-"))
+            .count();
+        assert_eq!(leftovers, 0);
+        let _ = fs::remove_dir_all(root);
+    }
 }

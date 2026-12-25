@@ -474,29 +474,54 @@ fn ensure_writable_directory(directory: &Path) -> Result<(), String> {
 fn init_storage_directory(app: &tauri::AppHandle) {
     let result = (|| {
         let mut errors = Vec::new();
-        if let Ok(exe_dir) = software_directory() {
-            let preferred = exe_dir.join(RELATIVE_STORAGE_DIR);
-            match ensure_writable_directory(&preferred) {
-                Ok(()) => return Ok(preferred),
-                Err(error) => errors.push(format!("{}: {error}", preferred.display())),
-            }
-        }
-        if let Ok(app_data_dir) = app.path().app_data_dir() {
-            let fallback = app_data_dir.join(RELATIVE_STORAGE_DIR);
-            match ensure_writable_directory(&fallback) {
+        let exe_storage = software_directory()
+            .ok()
+            .map(|directory| directory.join(RELATIVE_STORAGE_DIR));
+        let app_data_storage = app
+            .path()
+            .app_data_dir()
+            .ok()
+            .map(|directory| directory.join(RELATIVE_STORAGE_DIR));
+        let candidates = ordered_storage_candidates(exe_storage, app_data_storage);
+        for directory in candidates {
+            match ensure_writable_directory(&directory) {
                 Ok(()) => {
                     eprintln!(
-                        "[RadishMD][storage] using app-data directory {}",
-                        fallback.display()
+                        "[RadishMD][storage] using directory {}",
+                        directory.display()
                     );
-                    return Ok(fallback);
+                    return Ok(directory);
                 }
-                Err(error) => errors.push(format!("{}: {error}", fallback.display())),
+                Err(error) => errors.push(format!("{}: {error}", directory.display())),
             }
         }
         Err(format!("无法确定可写存储目录: {}", errors.join("; ")))
     })();
     let _ = STORAGE_DIRECTORY.set(result);
+}
+
+fn storage_directory_has_files(directory: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        !entry.file_name().to_string_lossy().starts_with('.')
+            && entry.file_type().map(|kind| kind.is_file()).unwrap_or(false)
+    })
+}
+
+fn ordered_storage_candidates(
+    exe_storage: Option<PathBuf>,
+    app_data_storage: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let prefer_app_data = app_data_storage
+        .as_deref()
+        .is_some_and(storage_directory_has_files);
+    if prefer_app_data {
+        [app_data_storage, exe_storage].into_iter().flatten().collect()
+    } else {
+        [exe_storage, app_data_storage].into_iter().flatten().collect()
+    }
 }
 
 fn storage_directory() -> Result<PathBuf, String> {
@@ -527,12 +552,13 @@ fn read_optional_text(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn legacy_storage_candidates(app: &tauri::AppHandle, file_name: &str) -> Vec<PathBuf> {
+pub(crate) fn legacy_storage_candidates(app: &tauri::AppHandle, file_name: &str) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe_dir) = software_directory() {
         candidates.push(exe_dir.join(RELATIVE_STORAGE_DIR).join(file_name));
     }
     if let Ok(app_data_dir) = app.path().app_data_dir() {
+        candidates.push(app_data_dir.join(RELATIVE_STORAGE_DIR).join(file_name));
         candidates.push(app_data_dir.join(file_name));
     }
     candidates
@@ -1168,4 +1194,62 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "radishmd-storage-test-{name}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn keeps_using_app_data_once_it_has_storage_files() {
+        let root = temp_root("existing-fallback");
+        let exe_storage = root.join("exe-data");
+        let app_data_storage = root.join("app-data").join("data");
+        fs::create_dir_all(&exe_storage).unwrap();
+        fs::create_dir_all(&app_data_storage).unwrap();
+        fs::write(app_data_storage.join(SETTINGS_FILE_NAME), "{}").unwrap();
+
+        let ordered = ordered_storage_candidates(
+            Some(exe_storage.clone()),
+            Some(app_data_storage.clone()),
+        );
+
+        assert_eq!(ordered, vec![app_data_storage, exe_storage]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ignores_hidden_probe_files_when_choosing_storage() {
+        let root = temp_root("hidden-probe");
+        let exe_storage = root.join("exe-data");
+        let app_data_storage = root.join("app-data").join("data");
+        fs::create_dir_all(&exe_storage).unwrap();
+        fs::create_dir_all(&app_data_storage).unwrap();
+        fs::write(
+            app_data_storage.join(".radishmd-write-test-1-1.tmp"),
+            "",
+        )
+        .unwrap();
+
+        let ordered = ordered_storage_candidates(
+            Some(exe_storage.clone()),
+            Some(app_data_storage),
+        );
+
+        assert_eq!(ordered[0], exe_storage);
+        let _ = fs::remove_dir_all(root);
+    }
 }
