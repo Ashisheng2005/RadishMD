@@ -5,6 +5,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cancelChat, runConversation } from "@/lib/ai/chat"
+import { DEFAULT_CONTEXT_WINDOW } from "@/lib/ai/catalog"
 import type { ChatMessage } from "@/lib/ai/types"
 import { loadAiConfig, saveAiConfig } from "@/lib/ai/config"
 import { deleteChat, listChats, loadChat, saveChat, type ChatSummary } from "@/lib/ai/history"
@@ -570,7 +571,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
           </div>
         </div>
       </div>
-      <UsageRow usage={usage} limit={contextLimit(active?.model.context || "")} />
+      <UsageRow usage={usage} limit={contextLimit(active?.model.context?.trim() || DEFAULT_CONTEXT_WINDOW)} />
       </div>
       )}
       <AlertDialog open={pendingDelete !== null} onOpenChange={(open) => { if (!open) setPendingDelete(null) }}>

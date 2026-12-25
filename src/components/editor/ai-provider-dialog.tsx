@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
-import { CATALOG, PROTOCOLS, catalogModel } from "@/lib/ai/catalog"
+import { CATALOG, DEFAULT_CONTEXT_WINDOW, PROTOCOLS, catalogModel } from "@/lib/ai/catalog"
 import { envPresent } from "@/lib/ai/config"
 import { listProviderModels } from "@/lib/ai/protocols"
 import type { AiModel, AiProtocol, AiProvider } from "@/lib/ai/types"
@@ -300,7 +300,7 @@ export function AiProviderDialog({
             <div className="grid gap-2 sm:grid-cols-2">
               <Input value={model.id} placeholder="模型 ID" onChange={(event) => setModels((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, id: event.target.value } : item))} />
               <Input value={model.name} placeholder="显示名称" onChange={(event) => setModels((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item))} />
-              <Input value={model.context} placeholder="上下文窗口" onChange={(event) => setModels((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, context: event.target.value } : item))} />
+              <Input value={model.context} placeholder={`上下文窗口（留空默认 ${DEFAULT_CONTEXT_WINDOW}）`} onChange={(event) => setModels((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, context: event.target.value } : item))} />
               <Input value={model.maxOutput} placeholder="最大输出 token 数" onChange={(event) => setModels((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, maxOutput: event.target.value } : item))} />
             </div>
             <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked disabled /> 文本</label>

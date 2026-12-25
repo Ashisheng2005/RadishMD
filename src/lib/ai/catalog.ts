@@ -18,29 +18,10 @@ export const CATALOG: CatalogVendor[] = [
   { id: "gemini", label: "Gemini", protocol: "gemini", baseUrl: "https://generativelanguage.googleapis.com", envName: "GEMINI_API_KEY", models: ["gemini-2.5-flash", "gemini-2.5-pro"] },
 ]
 
-const MODEL_CONTEXT_WINDOWS: Record<string, string> = {
-  "gpt-4.1": "1047576",
-  "gpt-4.1-mini": "1047576",
-  "o4-mini": "200000",
-  "claude-sonnet-4-5": "200000",
-  "claude-haiku-4-5": "200000",
-  "deepseek-chat": "131072",
-  "deepseek-reasoner": "131072",
-  "qwen-plus": "1000000",
-  "qwen-turbo": "1000000",
-  "qwen3-max": "262144",
-  "kimi-k2": "262144",
-  "moonshot-v1-8k": "8192",
-  "gemini-2.5-flash": "1048576",
-  "gemini-2.5-pro": "1048576",
-}
-
-export function catalogContext(modelId: string) {
-  return MODEL_CONTEXT_WINDOWS[modelId] ?? ""
-}
+export const DEFAULT_CONTEXT_WINDOW = "1M"
 
 export function catalogModel(id: string, reasoning = true): AiModel {
-  return { id, name: id, context: catalogContext(id), maxOutput: "", imageInput: false, reasoning }
+  return { id, name: id, context: "", maxOutput: "", imageInput: false, reasoning }
 }
 
 export const PROTOCOLS: Array<{ id: AiProtocol; label: string }> = [

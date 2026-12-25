@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
 import { isTauriRuntime } from "@/lib/runtime"
-import { catalogContext, catalogModel } from "./catalog"
+import { catalogModel } from "./catalog"
 import { emptyAiConfig, modelKey, type AiConfig, type AiModel, type AiProtocol, type AiProvider } from "./types"
 
 interface LegacyProfile {
@@ -18,11 +18,10 @@ function parseModel(value: unknown): AiModel | null {
   if (!value || typeof value !== "object") return null
   const model = value as Partial<AiModel>
   if (typeof model.id !== "string" || !model.id) return null
-  const context = typeof model.context === "string" ? model.context.trim() : ""
   return {
     id: model.id,
     name: typeof model.name === "string" && model.name ? model.name : model.id,
-    context: context || catalogContext(model.id),
+    context: typeof model.context === "string" ? model.context.trim() : "",
     maxOutput: typeof model.maxOutput === "string" ? model.maxOutput : "",
     imageInput: model.imageInput === true,
     reasoning: model.reasoning !== false,
