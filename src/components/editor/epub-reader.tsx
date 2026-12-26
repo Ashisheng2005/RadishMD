@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { ChevronLeft, ChevronRight, ListTree, LoaderCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useEditorStore } from "@/lib/editor-store"
+import { EpubLazyResources } from "@/lib/epub-lazy-resources"
 import { openExternalTarget } from "@/lib/runtime"
 
 type ReaderStatus = "loading" | "ready" | "error"
@@ -180,6 +181,7 @@ export function EpubReader() {
     let disposed = false
     let book: Book | null = null
     let rendition: Rendition | null = null
+    let lazyResources: EpubLazyResources | null = null
     let resizeObserver: ResizeObserver | null = null
     const watchedDocuments = new Set<Document>()
     let wheelLocked = false
@@ -285,6 +287,8 @@ export function EpubReader() {
       if (book) {
         const active = book
         book = null
+        lazyResources?.dispose()
+        lazyResources = null
         revokeReaderBlobUrls(active)
         try {
           active.destroy()
@@ -312,7 +316,10 @@ export function EpubReader() {
       try {
         let data: ArrayBuffer | null = await readEpubBytes(filePath)
         if (disposed) return
-        book = ePub()
+        book = ePub({ replacements: "none" })
+        // Stop epub.js from eagerly decompressing every manifest asset to a Blob URL.
+        const lazyBook = book as unknown as { replacements: () => Promise<unknown> }
+        lazyBook.replacements = () => Promise.resolve()
         await book.open(data, "binary")
         data = null
         await book.opened
@@ -324,6 +331,11 @@ export function EpubReader() {
         setChapterCount((book.spine as unknown as { length?: number }).length ?? 0)
         setToc(navigation.toc)
 
+        lazyResources = new EpubLazyResources(book.resources, book.archive)
+        const resources = lazyResources
+        book.spine.hooks.serialize.register(async (_output: string, section: { index: number; url: string; output?: string }) => {
+          section.output = await resources.materialize(section.index, section.url, section.output ?? "")
+        })
         book.spine.hooks.serialize.register((_output: string, section: { output?: string }) => {
           section.output = injectReaderCsp(section.output ?? "")
         })
@@ -342,6 +354,7 @@ export function EpubReader() {
           const index = start?.index ?? 0
           const page = start?.displayed?.page ?? 1
           const totalPages = start?.displayed?.total ?? 1
+          lazyResources?.retain(index)
           setPosition({
             index,
             page,
