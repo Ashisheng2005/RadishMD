@@ -28,6 +28,10 @@ interface ReaderPosition {
 }
 
 const READER_STYLE_ID = "radishmd-epub-reader"
+const WHEEL_TURN_THRESHOLD = 40
+const WHEEL_LINE_HEIGHT = 40
+const WHEEL_PAGE_HEIGHT = 800
+const WHEEL_IDLE_MS = 90
 const READER_CSP = [
   "default-src 'none'",
   "img-src blob: data:",
@@ -167,6 +171,11 @@ export function EpubReader() {
     let rendition: Rendition | null = null
     let resizeObserver: ResizeObserver | null = null
     const watchedDocuments = new Set<Document>()
+    let wheelLocked = false
+    let wheelDirection = 0
+    let wheelDelta = 0
+    let lastWheelAt = 0
+    let wheelUnlockTimer = 0
 
     const handleLinkClick = (event: Event) => {
       const target = event.target as { closest?: (selector: string) => Element | null } | null
@@ -195,6 +204,44 @@ export function EpubReader() {
         goNext()
       }
     }
+    const armWheelUnlock = () => {
+      window.clearTimeout(wheelUnlockTimer)
+      wheelUnlockTimer = window.setTimeout(() => {
+        wheelLocked = false
+        wheelDirection = 0
+        wheelDelta = 0
+      }, WHEEL_IDLE_MS)
+    }
+    const handleWheel = (event: WheelEvent) => {
+      if (event.ctrlKey) return
+      const rawDelta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX
+      if (!rawDelta) return
+      event.preventDefault()
+      const scale = event.deltaMode === 1 ? WHEEL_LINE_HEIGHT : event.deltaMode === 2 ? WHEEL_PAGE_HEIGHT : 1
+      const delta = rawDelta * scale
+      if (wheelLocked) {
+        if (Math.sign(delta) === wheelDirection) {
+          armWheelUnlock()
+          return
+        }
+        window.clearTimeout(wheelUnlockTimer)
+        wheelLocked = false
+        wheelDirection = 0
+        wheelDelta = 0
+      }
+      const now = performance.now()
+      if (now - lastWheelAt > WHEEL_IDLE_MS * 2) wheelDelta = 0
+      lastWheelAt = now
+      wheelDelta += delta
+      if (Math.abs(wheelDelta) < WHEEL_TURN_THRESHOLD) return
+      const direction = Math.sign(wheelDelta)
+      wheelDelta = 0
+      wheelLocked = true
+      wheelDirection = direction
+      armWheelUnlock()
+      if (direction > 0) goNext()
+      else goPrevious()
+    }
     const handleContent = (contents: Contents) => {
       contents.addStylesheetCss(readerCssRef.current, READER_STYLE_ID)
       const doc = contents.document
@@ -202,13 +249,16 @@ export function EpubReader() {
       watchedDocuments.add(doc)
       doc.addEventListener("click", handleLinkClick, true)
       doc.addEventListener("keydown", handleKeyDown)
+      doc.addEventListener("wheel", handleWheel, { passive: false })
     }
     const teardown = () => {
+      window.clearTimeout(wheelUnlockTimer)
       resizeObserver?.disconnect()
       resizeObserver = null
       for (const doc of watchedDocuments) {
         doc.removeEventListener("click", handleLinkClick, true)
         doc.removeEventListener("keydown", handleKeyDown)
+        doc.removeEventListener("wheel", handleWheel)
       }
       watchedDocuments.clear()
       if (rendition) {
