@@ -361,13 +361,18 @@ export function EpubReader() {
           await rendition.display()
         }
         if (disposed) return
+        const viewer = viewerRef.current as HTMLDivElement
+        let lastWidth = viewer.clientWidth
+        let lastHeight = viewer.clientHeight
         resizeObserver = new ResizeObserver((entries) => {
           const rect = entries[0]?.contentRect
-          if (rendition && rect && rect.width > 0 && rect.height > 0) {
-            rendition.resize(rect.width, rect.height)
-          }
+          if (!rendition || !rect || rect.width <= 0 || rect.height <= 0) return
+          if (Math.abs(rect.width - lastWidth) < 1 && Math.abs(rect.height - lastHeight) < 1) return
+          lastWidth = rect.width
+          lastHeight = rect.height
+          rendition.resize(rect.width, rect.height)
         })
-        resizeObserver.observe(viewerRef.current as HTMLDivElement)
+        resizeObserver.observe(viewer)
         setStatus("ready")
       } catch (error) {
         if (disposed) return
