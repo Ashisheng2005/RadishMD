@@ -4,6 +4,7 @@ import { save } from "@tauri-apps/plugin-dialog"
 import { toast } from "sonner"
 import { normalizeContentMargin, readSettingsCache, type AppTabSize, type AppTheme } from "./app-settings"
 import { invalidateDirectoryCache } from "./directory-cache"
+import { getFileKind, type FileKind } from "./file-kind"
 
 export interface FileNode {
   id: string
@@ -19,7 +20,7 @@ export interface FileNode {
   isDirty?: boolean
   hasExternalChanges?: boolean
   isNew?: boolean
-  kind?: "markdown" | "text" | "pdf" | "other"
+  kind?: FileKind
   canEdit?: boolean
   canSaveText?: boolean
   editVersion?: number
@@ -27,6 +28,8 @@ export interface FileNode {
   tabOnly?: boolean
   missingPromptDismissed?: boolean
 }
+
+export type EditorContentType = "markdown" | "pdf" | "epub"
 
 interface FileSnapshot {
   content: string
@@ -71,7 +74,7 @@ interface EditorState {
   theme: AppTheme
   editMode: "split" | "wysiwyg"
   splitViewMode: "split" | "editor" | "render"
-  contentType: "markdown" | "pdf"
+  contentType: EditorContentType
   tabSize: AppTabSize
   pasteClipboardUrlOnLink: boolean
   contentMargin: number
@@ -83,7 +86,9 @@ interface EditorState {
   shouldResetScroll: boolean
   setShouldResetScroll: (value: boolean) => void
   fileScrollPositions: Record<string, { editor: number; preview: number }>
+  epubLocations: Record<string, string>
   saveScrollPosition: (fileId: string, editorScroll: number, previewScroll: number) => void
+  saveEpubLocation: (fileId: string, location: string) => void
   getScrollPosition: (fileId: string) => { editor: number; preview: number } | null
   setActiveFile: (id: string) => Promise<void>
   setOpenFileIds: (ids: string[]) => void
@@ -93,7 +98,7 @@ interface EditorState {
   dismissMissingTabPrompt: () => void
   setContent: (content: string) => void
   flushActiveContent: () => void
-  setContentType: (type: "markdown" | "pdf") => void
+  setContentType: (type: EditorContentType) => void
   openSearch: () => void
   closeSearch: () => void
   toggleSearch: () => void
@@ -174,22 +179,13 @@ export function filePathIdentity(filePath?: string) {
     : normalized
 }
 
-function getFileKind(filePath?: string): FileNode["kind"] {
-  const extension = filePath?.split(/[\\/]/).pop()?.split(".").pop()?.toLowerCase() ?? ""
-  if (extension === "pdf") return "pdf"
-  if (extension === "md" || extension === "markdown") return "markdown"
-  if (["txt", "text", "json", "jsonc", "yaml", "yml", "toml", "csv", "log", "xml", "ini", "env"].includes(extension)) {
-    return "text"
-  }
-  return "other"
-}
-
 function getNodeKind(node: FileNode) {
   return node.kind ?? getFileKind(node.filePath)
 }
 
 function canSaveText(node: FileNode) {
-  return node.type === "file" && node.canSaveText !== false && getNodeKind(node) !== "pdf"
+  const kind = getNodeKind(node)
+  return node.type === "file" && node.canSaveText !== false && kind !== "pdf" && kind !== "epub"
 }
 
 // Active edits keep their version outside the file tree so typing does not clone
@@ -607,6 +603,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
   renamingNodeId: null,
   shouldResetScroll: false,
   fileScrollPositions: {},
+  epubLocations: {},
 
   setShouldResetScroll: (value: boolean) => {
     set({ shouldResetScroll: value })
@@ -617,6 +614,18 @@ export const useEditorStore = create<EditorState>((set, get) => {
       fileScrollPositions: {
         ...state.fileScrollPositions,
         [fileId]: { editor: editorScroll, preview: previewScroll },
+      },
+    }))
+  },
+
+  saveEpubLocation: (fileId: string, location: string) => {
+    if (get().epubLocations[fileId] === location) {
+      return
+    }
+    set((state) => ({
+      epubLocations: {
+        ...state.epubLocations,
+        [fileId]: location,
       },
     }))
   },
@@ -635,9 +644,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
         filePath: file.filePath,
         files: summarizeFiles(get().files),
       })
-      const isPdf = file.filePath?.toLowerCase().endsWith(".pdf") ?? false
+      const fileKind = getNodeKind(file)
+      const readerType: "pdf" | "epub" | null = fileKind === "pdf" ? "pdf" : fileKind === "epub" ? "epub" : null
+      const isReader = readerType !== null
       const needsDiskLoad = fileNeedsDiskLoad(file)
-      const showLoadedPdf = isPdf && !needsDiskLoad && Boolean(file.content)
+      const showLoadedReader = isReader && !needsDiskLoad && Boolean(file.content)
       // Switch identity and buffer together; disk I/O must not expose the old
       // document as an editable buffer belonging to the newly selected file.
       const initialContent = file.content || ""
@@ -645,10 +656,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
         activeFileId: id,
         openFileIds: appendOpenFileId(get().openFileIds, id),
         content: initialContent,
-        contentType: showLoadedPdf ? "pdf" : "markdown",
-        splitViewMode: showLoadedPdf ? "render" : get().splitViewMode,
+        contentType: showLoadedReader && readerType ? readerType : "markdown",
+        splitViewMode: showLoadedReader && readerType === "pdf" ? "render" : get().splitViewMode,
       })
-      get().updateCounts(showLoadedPdf ? "" : initialContent)
+      get().updateCounts(isReader ? "" : initialContent)
 
       if (file.filePath && needsDiskLoad) {
         if (file.missingPromptDismissed) {
@@ -687,7 +698,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
       if (file.filePath) {
         try {
-          if (isPdf) {
+          if (readerType) {
             if (!needsDiskLoad && file.content) {
               return
             }
@@ -698,8 +709,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
                 content: url,
               })),
               content: url,
-              contentType: "pdf",
-              splitViewMode: "render",
+              contentType: readerType,
+              splitViewMode: readerType === "pdf" ? "render" : state.splitViewMode,
               isSidebarOpen: false,
               isOutlineOpen: false,
             }))
@@ -805,13 +816,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
         fileName: file.name,
         contentLength: currentContent.length,
       })
-      const loadedPdf = isPdf && currentContent.length > 0
+      const loadedPdf = readerType === "pdf" && currentContent.length > 0
+      const loadedEpub = readerType === "epub" && currentContent.length > 0
       set({
         content: currentContent,
-        contentType: loadedPdf ? "pdf" : "markdown",
+        contentType: loadedPdf ? "pdf" : loadedEpub ? "epub" : "markdown",
         splitViewMode: loadedPdf ? "render" : get().splitViewMode,
       })
-      get().updateCounts(isPdf ? "" : currentContent)
+      get().updateCounts(isReader ? "" : currentContent)
     }
   },
 
@@ -923,7 +935,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     flushActiveContent()
   },
 
-  setContentType: (type: "markdown" | "pdf") => set({ contentType: type }),
+  setContentType: (type: EditorContentType) => set({ contentType: type }),
 
   openSearch: () => set({ isSearchOpen: true }),
   closeSearch: () => set({ isSearchOpen: false }),
@@ -1083,6 +1095,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
     if (!file || file.type !== "file" || !file.filePath) {
       return
     }
+    if (getNodeKind(file) === "epub") {
+      return
+    }
 
     try {
       debugEditorLog("reloadFileFromDiskById:start", {
@@ -1136,6 +1151,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     const file = get().findNodeById(activeFileId)
     if (!file || file.type !== "file" || !file.filePath) return
+    if (getNodeKind(file) === "epub") return
     if (file.missingPromptDismissed || fileNeedsDiskLoad(file)) return
 
     if (isExternalChangeSuppressed(file.filePath)) {
@@ -1877,7 +1893,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const normalizedFilePath = normalizeFilePath(filePath)
       debugEditorLog("openFileFromPath:start", { filePath: normalizedFilePath, files: summarizeFiles(get().files) })
 
-      const isPdf = normalizedFilePath.toLowerCase().endsWith(".pdf")
+      const fileKind = getFileKind(normalizedFilePath)
+      const readerType: "pdf" | "epub" | null = fileKind === "pdf" ? "pdf" : fileKind === "epub" ? "epub" : null
       const fileName = await invoke<string>("get_file_name", { filePath: normalizedFilePath })
       const existingFile = get().findNodeByPath(normalizedFilePath)
 
@@ -1904,9 +1921,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
       let content: string
       let sourceModified: number | null = null
 
-      if (isPdf) {
+      if (readerType) {
         content = convertFileSrc(normalizedFilePath)
-        set({ contentType: "pdf", splitViewMode: "render", isSidebarOpen: false, isOutlineOpen: false })
+        set({
+          contentType: readerType,
+          splitViewMode: readerType === "pdf" ? "render" : get().splitViewMode,
+          isSidebarOpen: false,
+          isOutlineOpen: false,
+        })
       } else {
         const snapshot = await readFileSnapshot(normalizedFilePath)
         content = snapshot.content
@@ -1923,9 +1945,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
         sourceModified,
         isDirty: false,
         hasExternalChanges: false,
-        kind: getFileKind(normalizedFilePath),
-        canEdit: !isPdf,
-        canSaveText: !isPdf,
+        kind: fileKind,
+        canEdit: !readerType,
+        canSaveText: !readerType,
         editVersion: 0,
         savedVersion: 0,
       }
@@ -1940,14 +1962,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
           openFileIds: appendOpenFileId(get().openFileIds, newFile.id),
           content,
         })
-        get().updateCounts(isPdf ? "" : content)
+        get().updateCounts(readerType ? "" : content)
       }
 
       debugEditorLog("openFileFromPath:new-file", {
         filePath: normalizedFilePath,
         fileName,
         newFileId: newFile.id,
-        isPdf,
+        readerType,
         files: summarizeFiles(get().files),
       })
     } catch (e) {
@@ -2009,4 +2031,3 @@ export const useEditorStore = create<EditorState>((set, get) => {
   },
   }
 })
-

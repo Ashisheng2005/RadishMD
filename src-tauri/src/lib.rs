@@ -26,6 +26,7 @@ const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "radishmd://update-download-progres
 const RELATIVE_STORAGE_DIR: &str = "data";
 const SESSION_FILE_NAME: &str = "session.json";
 const SETTINGS_FILE_NAME: &str = "settings.json";
+const MAX_EPUB_BYTES: u64 = 200 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct GitHubReleaseAsset {
@@ -231,6 +232,29 @@ fn read_file_snapshot(path: String) -> Result<FileSnapshot, String> {
         .map(|duration| duration.as_millis() as u64);
 
     Ok(FileSnapshot { content, modified })
+}
+
+fn read_epub_file(path: &Path) -> Result<Vec<u8>, String> {
+    if !path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("epub"))
+    {
+        return Err("仅支持读取 EPUB 文件".to_string());
+    }
+    let metadata = fs::metadata(path).map_err(|error| format!("读取 EPUB 失败: {error}"))?;
+    if !metadata.is_file() {
+        return Err("EPUB 路径不是文件".to_string());
+    }
+    if metadata.len() > MAX_EPUB_BYTES {
+        return Err("EPUB 文件超过 200 MB 上限".to_string());
+    }
+    fs::read(path).map_err(|error| format!("读取 EPUB 失败: {error}"))
+}
+
+#[tauri::command]
+fn read_epub_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    read_epub_file(Path::new(&path)).map(tauri::ipc::Response::new)
 }
 
 fn modified_timestamp(path: &std::path::Path) -> Option<u64> {
@@ -1096,6 +1120,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_file,
             read_file_snapshot,
+            read_epub_bytes,
             write_file,
             write_file_atomic,
             get_file_name,
@@ -1250,6 +1275,39 @@ mod storage_tests {
         );
 
         assert_eq!(ordered[0], exe_storage);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reads_epub_bytes_and_rejects_other_files() {
+        let root = temp_root("epub-bytes");
+        let epub = root.join("book.EPUB");
+        fs::write(&epub, [0x50, 0x4b, 0x03, 0x04]).unwrap();
+
+        assert_eq!(
+            read_epub_file(&epub).unwrap(),
+            vec![0x50, 0x4b, 0x03, 0x04]
+        );
+        assert!(read_epub_file(&root.join("book.txt"))
+            .unwrap_err()
+            .contains("仅支持"));
+        assert!(read_epub_file(&root.join("missing.epub"))
+            .unwrap_err()
+            .contains("读取 EPUB 失败"));
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_oversized_epub_files() {
+        let root = temp_root("epub-size");
+        let epub = root.join("large.epub");
+        let file = fs::File::create(&epub).unwrap();
+        file.set_len(MAX_EPUB_BYTES + 1).unwrap();
+
+        assert!(read_epub_file(&epub)
+            .unwrap_err()
+            .contains("200 MB 上限"));
         let _ = fs::remove_dir_all(root);
     }
 }

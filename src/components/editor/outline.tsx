@@ -180,11 +180,12 @@ export function jumpToHeading(
 }
 
 export function Outline() {
-  const { isOutlineOpen, editMode, splitViewMode, activeFileId } = useEditorStore(useShallow((state) => ({
+  const { isOutlineOpen, editMode, splitViewMode, activeFileId, contentType } = useEditorStore(useShallow((state) => ({
     isOutlineOpen: state.isOutlineOpen,
     editMode: state.editMode,
     splitViewMode: state.splitViewMode,
     activeFileId: state.activeFileId,
+    contentType: state.contentType,
   })))
   const debouncedContent = useDebouncedDocumentContent(isOutlineOpen, 180, activeFileId)
 
@@ -196,7 +197,7 @@ export function Outline() {
     jumpToHeading(heading, useEditorStore.getState().content, editMode, splitViewMode)
   }
 
-  if (!isOutlineOpen) return null
+  if (!isOutlineOpen || contentType !== "markdown") return null
 
   return (
     <aside className="w-56 h-full bg-card border-l border-border flex flex-col">

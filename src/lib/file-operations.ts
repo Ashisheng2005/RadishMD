@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog"
 import { convertFileSrc, invoke } from "@tauri-apps/api/core"
 import { filePathIdentity, normalizeFilePath, readFileSnapshot, FileNode, useEditorStore } from "./editor-store"
+import { getFileKind } from "./file-kind"
 import {
   getCachedDirectoryEntries,
   invalidateDirectoryCache,
@@ -10,10 +11,11 @@ import {
 
 type DirectoryEntry = CachedDirectoryEntry
 
-const textFileExtensions = [
+const supportedFileExtensions = [
   "md",
   "markdown",
   "pdf",
+  "epub",
   "txt",
   "text",
   "json",
@@ -54,7 +56,12 @@ function getBaseName(filePath: string) {
 }
 
 function isSupportedFile(filePath: string) {
-  return textFileExtensions.includes(getFileExtension(filePath))
+  return supportedFileExtensions.includes(getFileExtension(filePath))
+}
+
+function isReaderFile(filePath: string) {
+  const kind = getFileKind(filePath)
+  return kind === "pdf" || kind === "epub"
 }
 
 function createNodeFromEntry(entry: DirectoryEntry): FileNode | null {
@@ -77,6 +84,8 @@ function createNodeFromEntry(entry: DirectoryEntry): FileNode | null {
     return null
   }
 
+  const kind = getFileKind(normalizedPath)
+  const editable = !isReaderFile(normalizedPath)
   return {
     id: `open-folder-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
     name: entry.name,
@@ -84,13 +93,9 @@ function createNodeFromEntry(entry: DirectoryEntry): FileNode | null {
     filePath: normalizedPath,
     isDirty: false,
     hasExternalChanges: false,
-    kind: normalizedPath.toLowerCase().endsWith(".pdf")
-      ? "pdf"
-      : ["md", "markdown"].includes(getFileExtension(normalizedPath))
-        ? "markdown"
-        : "text",
-    canEdit: !normalizedPath.toLowerCase().endsWith(".pdf"),
-    canSaveText: !normalizedPath.toLowerCase().endsWith(".pdf"),
+    kind,
+    canEdit: editable,
+    canSaveText: editable,
     editVersion: 0,
     savedVersion: 0,
   }
@@ -192,7 +197,7 @@ export async function openFolderPath(
     if (
       targetPath &&
       shouldUseEditorOnlyMode(targetPath) &&
-      !targetPath.toLowerCase().endsWith(".pdf")
+      !isReaderFile(targetPath)
     ) {
       store.setEditMode("split")
       store.setSplitViewMode("editor")
@@ -243,8 +248,8 @@ export function ensureUnloadedFileNode(filePath: string, tabOnly = false): FileN
   }
 
   const normalizedFilePath = normalizeFilePath(filePath)
-  const isPdf = normalizedFilePath.toLowerCase().endsWith(".pdf")
-  const extension = getFileExtension(normalizedFilePath)
+  const kind = getFileKind(normalizedFilePath)
+  const isReader = isReaderFile(normalizedFilePath)
   const node: FileNode = {
     id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
     name: getBaseName(normalizedFilePath),
@@ -253,9 +258,9 @@ export function ensureUnloadedFileNode(filePath: string, tabOnly = false): FileN
     tabOnly: tabOnly || undefined,
     isDirty: false,
     hasExternalChanges: false,
-    kind: isPdf ? "pdf" : extension === "md" || extension === "markdown" ? "markdown" : "text",
-    canEdit: !isPdf,
-    canSaveText: !isPdf,
+    kind,
+    canEdit: !isReader,
+    canSaveText: !isReader,
     editVersion: 0,
     savedVersion: 0,
   }
@@ -325,9 +330,10 @@ export async function importFiles(): Promise<void> {
   const selected = await open({
     multiple: true,
     filters: [
-      { name: "Text and Markdown", extensions: textFileExtensions },
+      { name: "Text and Markdown", extensions: supportedFileExtensions },
       { name: "Markdown", extensions: ["md", "markdown"] },
       { name: "PDF", extensions: ["pdf"] },
+      { name: "EPUB", extensions: ["epub"] },
       { name: "JSON", extensions: ["json", "jsonc"] },
     ],
   })
@@ -370,11 +376,12 @@ export async function importFiles(): Promise<void> {
       continue
     }
 
-    const isPdf = normalizedFilePath.toLowerCase().endsWith(".pdf")
+    const kind = getFileKind(normalizedFilePath)
+    const isReader = isReaderFile(normalizedFilePath)
     let content: string
     let modified: number | null = null
 
-    if (isPdf) {
+    if (isReader) {
       content = convertFileSrc(normalizedFilePath)
     } else {
       const snapshot = await readFileSnapshot(normalizedFilePath)
@@ -390,9 +397,9 @@ export async function importFiles(): Promise<void> {
       content,
       filePath: normalizedFilePath,
       sourceModified: modified,
-      kind: isPdf ? "pdf" : ["md", "markdown"].includes(getFileExtension(normalizedFilePath)) ? "markdown" : "text",
-      canEdit: !isPdf,
-      canSaveText: !isPdf,
+      kind,
+      canEdit: !isReader,
+      canSaveText: !isReader,
       editVersion: 0,
       savedVersion: 0,
     }
@@ -429,7 +436,7 @@ export async function importFiles(): Promise<void> {
       }) ??
       null
 
-    if (activationTargetPath && shouldUseEditorOnlyMode(activationTargetPath) && !activationTargetPath.toLowerCase().endsWith(".pdf")) {
+    if (activationTargetPath && shouldUseEditorOnlyMode(activationTargetPath) && !isReaderFile(activationTargetPath)) {
       store.setEditMode("split")
       store.setSplitViewMode("editor")
     }

@@ -141,6 +141,7 @@ export function TitleBar({
     isSearchOpen,
     theme,
     editMode,
+    contentType,
     openSearch,
     closeSearch,
     toggleSidebar,
@@ -157,6 +158,7 @@ export function TitleBar({
     isSearchOpen: state.isSearchOpen,
     theme: state.theme,
     editMode: state.editMode,
+    contentType: state.contentType,
     openSearch: state.openSearch,
     closeSearch: state.closeSearch,
     toggleSidebar: state.toggleSidebar,
@@ -190,6 +192,7 @@ export function TitleBar({
   const selectedItemRef = useRef<HTMLButtonElement | null>(null)
 
   const activeFile = activeFileId ? findNodeById(activeFileId) : null
+  const isEpub = contentType === "epub"
 
   const runSearch = useCallback(
     (query: string) => {
@@ -604,6 +607,7 @@ export function TitleBar({
                 size="icon"
                 className="h-7 w-7"
                 aria-label="另存为"
+                disabled={isEpub}
                 onClick={() => void exportActiveFile()}
               >
                 <FileOutput className="h-4 w-4" />

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { parseMarkdownHeadings, type MarkdownHeading } from "@/lib/heading-utils"
-import { useEditorStore } from "@/lib/editor-store"
+import { useEditorStore, type EditorContentType } from "@/lib/editor-store"
 import { useDebouncedDocumentContent } from "@/hooks/use-debounced-value"
 import { previewSourceLineAtScrollTop } from "@/lib/preview-navigation"
 import { jumpToHeading, measureTextareaLineTop } from "./outline"
@@ -32,9 +32,9 @@ function sampleHeadings(headings: MarkdownHeading[]) {
 function findScroller(
   editMode: "split" | "wysiwyg",
   splitViewMode: "split" | "editor" | "render",
-  contentType: "markdown" | "pdf",
+  contentType: EditorContentType,
 ) {
-  if (contentType === "pdf") return null
+  if (contentType !== "markdown") return null
   if (editMode === "split" && splitViewMode === "editor") {
     return document.querySelector("[data-editor-textarea]") as HTMLElement | null
   }
@@ -136,7 +136,7 @@ export function SectionRail() {
   const unmountTimerRef = useRef(0)
   const labelOpenRef = useRef(false)
   const sourceMode = editMode === "split" && splitViewMode === "editor"
-  const visible = !isOutlineOpen && contentType !== "pdf" && headings.length >= 2 && canScroll
+  const visible = !isOutlineOpen && contentType === "markdown" && headings.length >= 2 && canScroll
   const tops = placeTops(renderedHeadings, lines, Math.max(0, railHeight - TRACK_TOP - TRACK_BOTTOM))
     .map((top) => top + TRACK_TOP)
   let activeDisplayIndex = -1
@@ -187,7 +187,7 @@ export function SectionRail() {
   // Textarea box size stays fixed when content grows, so ResizeObserver does not
   // report scrollHeight changes. Re-check scrollability after typing pauses.
   useEffect(() => {
-    if (!scroller || contentType === "pdf") return
+    if (!scroller || contentType !== "markdown") return
 
     const frame = requestAnimationFrame(() => {
       setCanScroll(scroller.scrollHeight > scroller.clientHeight + 1)

@@ -10,6 +10,7 @@ export function StatusBar() {
     charCount,
     editMode,
     splitViewMode,
+    contentType,
     tabSize,
     cycleTabSize,
     setSplitViewMode,
@@ -22,6 +23,7 @@ export function StatusBar() {
     charCount: state.charCount,
     editMode: state.editMode,
     splitViewMode: state.splitViewMode,
+    contentType: state.contentType,
     tabSize: state.tabSize,
     cycleTabSize: state.cycleTabSize,
     setSplitViewMode: state.setSplitViewMode,
@@ -33,6 +35,7 @@ export function StatusBar() {
   const files = useEditorStore((state) => state.files)
 
   const activeFile = activeFileId && files ? findNodeById(activeFileId) : null
+  const isEpub = contentType === "epub"
 
   const splitViewLabel =
     splitViewMode === "editor"
@@ -88,13 +91,22 @@ export function StatusBar() {
   return (
     <footer className="h-8 bg-card border-t border-border flex items-center justify-between gap-3 px-3 text-xs text-muted-foreground">
       <div className="flex items-center gap-3 min-w-0 shrink-0">
-        <span>Markdown</span>
-        <span>UTF-8</span>
-        <span className="hidden sm:inline">当前：{editMode === "split" ? splitViewLabel : "WYSIWYG"}</span>
+        {isEpub ? (
+          <>
+            <span>EPUB</span>
+            <span>只读</span>
+          </>
+        ) : (
+          <>
+            <span>Markdown</span>
+            <span>UTF-8</span>
+            <span className="hidden sm:inline">当前：{editMode === "split" ? splitViewLabel : "WYSIWYG"}</span>
+          </>
+        )}
       </div>
       <EditorTabs />
       <div className="flex items-center gap-3 shrink-0">
-        {activeFile?.hasExternalChanges && (
+        {!isEpub && activeFile?.hasExternalChanges && (
           <div className="flex items-center gap-1">
             <Button
               type="button"
@@ -116,7 +128,7 @@ export function StatusBar() {
             </Button>
           </div>
         )}
-        {editMode === "split" && (
+        {!isEpub && editMode === "split" && (
           <Button
             type="button"
             variant="ghost"
@@ -132,19 +144,23 @@ export function StatusBar() {
             })()}
           </Button>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-6 px-2 text-muted-foreground"
-          onClick={cycleTabSize}
-          aria-label={`Tab ${tabSize}`}
-          title={`Tab ${tabSize}`}
-        >
-          Tab{tabSize}
-        </Button>
-        <span>{wordCount} 词</span>
-        <span>{charCount} 字符</span>
+        {!isEpub && (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-muted-foreground"
+              onClick={cycleTabSize}
+              aria-label={`Tab ${tabSize}`}
+              title={`Tab ${tabSize}`}
+            >
+              Tab{tabSize}
+            </Button>
+            <span>{wordCount} 词</span>
+            <span>{charCount} 字符</span>
+          </>
+        )}
       </div>
     </footer>
   )

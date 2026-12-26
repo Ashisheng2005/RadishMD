@@ -54,7 +54,7 @@ function SplitTextarea({
   )
 }
 
-function PreviewBody({ contentType }: { contentType: "markdown" | "pdf" }) {
+function PreviewBody({ contentType }: { contentType: "markdown" | "pdf" | "epub" }) {
   const content = useEditorStore((state) => state.content)
 
   if (contentType === "pdf") {
@@ -71,6 +71,8 @@ function PreviewBody({ contentType }: { contentType: "markdown" | "pdf" }) {
       </div>
     )
   }
+
+  if (contentType === "epub") return null
 
   return <MarkdownRenderer content={content} />
 }

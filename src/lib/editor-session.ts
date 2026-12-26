@@ -7,6 +7,7 @@ export interface PersistedEditorSession {
   activeFilePath: string | null
   expandedFolderPaths: string[]
   scrollPositions: Record<string, { editor: number; preview: number }>
+  epubLocations?: Record<string, string>
   isSidebarOpen: boolean
   isOutlineOpen: boolean
   editMode: "split" | "wysiwyg"
@@ -40,6 +41,11 @@ export async function loadEditorSession(): Promise<PersistedEditorSession | null
       scrollPositions: parsed.scrollPositions && typeof parsed.scrollPositions === "object"
         ? parsed.scrollPositions
         : {},
+      epubLocations: parsed.epubLocations && typeof parsed.epubLocations === "object"
+        ? Object.fromEntries(
+          Object.entries(parsed.epubLocations).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0),
+        )
+        : undefined,
       isSidebarOpen: parsed.isSidebarOpen !== false,
       isOutlineOpen: parsed.isOutlineOpen !== false,
       editMode: parsed.editMode === "wysiwyg" ? "wysiwyg" : "split",

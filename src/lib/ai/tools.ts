@@ -1,4 +1,5 @@
 import { readFileSnapshot, useEditorStore, type FileNode } from "@/lib/editor-store"
+import { getFileKind } from "@/lib/file-kind"
 
 const MAX_LINES = 200
 const MAX_CHARS = 16000
@@ -39,7 +40,8 @@ export async function readDocument(args: { path?: string; start_line?: number; e
   if (!file || file.type !== "file") {
     return { content: "文档未打开", note: "文档未打开" }
   }
-  if (file.kind === "pdf") {
+  const kind = file.kind ?? getFileKind(file.filePath)
+  if (kind === "pdf" || kind === "epub") {
     return { content: "该文件不是可读取的文本文档", note: "该文件不是可读取的文本文档" }
   }
 

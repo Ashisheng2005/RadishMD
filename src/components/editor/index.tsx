@@ -117,6 +117,7 @@ export function Editor() {
       : null
     const expandedFolderPaths: string[] = []
     const scrollPositions: PersistedEditorSession["scrollPositions"] = {}
+    const epubLocations: NonNullable<PersistedEditorSession["epubLocations"]> = {}
     const rootPaths = state.files
       .filter((node) => Boolean(node.filePath) && !node.tabOnly)
       .map((node) => node.filePath as string)
@@ -130,6 +131,10 @@ export function Editor() {
           const position = state.fileScrollPositions[node.id]
           if (position) {
             scrollPositions[node.filePath] = position
+          }
+          const location = state.epubLocations[node.id]
+          if (location) {
+            epubLocations[node.filePath] = location
           }
         }
         if (node.children) {
@@ -146,6 +151,7 @@ export function Editor() {
       activeFilePath: currentActiveFilePath,
       expandedFolderPaths,
       scrollPositions,
+      epubLocations,
       isSidebarOpen: state.isSidebarOpen,
       isOutlineOpen: state.isOutlineOpen,
       editMode: state.editMode,
@@ -262,6 +268,7 @@ export function Editor() {
     state.files !== previous.files ||
     state.activeFileId !== previous.activeFileId ||
     state.fileScrollPositions !== previous.fileScrollPositions ||
+    state.epubLocations !== previous.epubLocations ||
     state.isSidebarOpen !== previous.isSidebarOpen ||
     state.isOutlineOpen !== previous.isOutlineOpen ||
     state.editMode !== previous.editMode ||
@@ -405,17 +412,18 @@ export function Editor() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase()
+      const isEpub = useEditorStore.getState().contentType === "epub"
 
       // Save should work even while focus is inside the editor.
       if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && key === "s") {
         e.preventDefault()
-        void exportActiveFile()
+        if (!isEpub) void exportActiveFile()
         return
       }
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === "s") {
         e.preventDefault()
-        saveFile()
+        if (!isEpub) saveFile()
         return
       }
 
@@ -613,7 +621,17 @@ export function Editor() {
             restoredScrollPositions[node.id] = position
           }
         }
-        useEditorStore.setState({ fileScrollPositions: restoredScrollPositions })
+        const restoredEpubLocations: Record<string, string> = {}
+        for (const [path, location] of Object.entries(session.epubLocations ?? {})) {
+          const node = useEditorStore.getState().findNodeByPath(path)
+          if (node?.type === "file") {
+            restoredEpubLocations[node.id] = location
+          }
+        }
+        useEditorStore.setState({
+          fileScrollPositions: restoredScrollPositions,
+          epubLocations: restoredEpubLocations,
+        })
 
         if (session.openFilePaths) {
           const restoredOpenIds: string[] = []

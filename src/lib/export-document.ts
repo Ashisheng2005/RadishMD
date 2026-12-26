@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { save } from "@tauri-apps/plugin-dialog"
 import { toast } from "sonner"
 import { fileNeedsDiskLoad, useEditorStore } from "@/lib/editor-store"
+import { getFileKind } from "@/lib/file-kind"
 import { isTauriRuntime } from "@/lib/runtime"
 import { buildExportFragment, wrapExportDocument } from "@/lib/export-html"
 
@@ -47,8 +48,9 @@ export async function exportActiveFile() {
     toast.info("没有可另存的文件")
     return
   }
-  if (file.kind === "pdf" || file.filePath?.toLowerCase().endsWith(".pdf")) {
-    toast.info("PDF 文件不能另存为")
+  const kind = file.kind ?? getFileKind(file.filePath)
+  if (kind === "pdf" || kind === "epub") {
+    toast.info("PDF / EPUB 文件不能另存为")
     return
   }
 

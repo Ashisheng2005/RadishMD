@@ -1,4 +1,5 @@
 import type { FileNode } from "@/lib/editor-store"
+import { getFileKind } from "@/lib/file-kind"
 
 export interface FileSearchResult {
   fileId: string
@@ -72,11 +73,13 @@ export function buildSearchCorpus(nodes: FileNode[], activeContent?: { fileId: s
       return
     }
 
+    const kind = node.kind ?? getFileKind(node.filePath)
+    const readable = kind !== "pdf" && kind !== "epub"
     corpus.push({
       fileId: node.id,
       fileName: node.name,
       filePath: node.filePath,
-      content: activeContent?.fileId === node.id ? activeContent.content : (node.content ?? ""),
+      content: readable ? (activeContent?.fileId === node.id ? activeContent.content : (node.content ?? "")) : "",
     })
   })
 

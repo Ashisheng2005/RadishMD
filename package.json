@@ -65,6 +65,7 @@
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
     "embla-carousel-react": "^8.6.0",
+    "epubjs": "^0.3.93",
     "input-otp": "^1.4.2",
     "katex": "^0.16.45",
     "lucide-react": "^0.564.0",
