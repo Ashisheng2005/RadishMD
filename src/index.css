@@ -132,7 +132,9 @@
   [contenteditable],
   [contenteditable="true"],
   [data-markdown-preview],
-  [data-markdown-preview] * {
+  [data-markdown-preview] *,
+  [data-ai-conversation],
+  [data-ai-conversation] * {
     user-select: text;
     -webkit-user-select: text;
   }

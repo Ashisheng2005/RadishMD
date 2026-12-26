@@ -106,7 +106,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
   const [chats, setChats] = useState<ChatSummary[]>([])
   const [pendingDelete, setPendingDelete] = useState<ChatSummary | null>(null)
   const [modelMissing, setModelMissing] = useState(false)
-  const [openReasoning, setOpenReasoning] = useState<Record<string, boolean>>({})
+  const [reasoningOverrides, setReasoningOverrides] = useState<Record<string, boolean>>({})
   const [draftMultiline, setDraftMultiline] = useState(false)
   const anchored = useRef(new Set<string>())
   const draftInputRef = useRef<HTMLTextAreaElement>(null)
@@ -201,6 +201,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
 
   const activeKey = active ? modelKey(active.provider.id, active.model.id) : ""
   const activeReasoning = active?.model.reasoning ?? false
+  const streamingAssistantId = busy ? messages[messages.length - 1]?.id : undefined
 
   // Measure only while focused and single-line. Once expanded, edits no longer
   // re-run this effect, so shrinking IME candidates cannot collapse it again.
@@ -278,7 +279,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
     rememberUsage(null)
     setModelMissing(false)
     setThinking("off")
-    setOpenReasoning({})
+    setReasoningOverrides({})
     setView("chat")
   }
 
@@ -300,7 +301,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
       chipRef.current = null
       setChip(null)
       setThinking(asThinking(record.thinking))
-      setOpenReasoning({})
+      setReasoningOverrides({})
       rememberUsage(record.usageInput == null ? null : { input: record.usageInput, cached: record.usageCached ?? 0 })
       applySavedModel(record.modelKey)
       setView("chat")
@@ -431,7 +432,7 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
   }
 
   return (
-    <aside className="relative flex h-full shrink-0 flex-col border-l border-border bg-card" style={{ width }}>
+    <aside data-ai-conversation className="relative flex h-full shrink-0 flex-col border-l border-border bg-card" style={{ width }}>
       <div
         role="separator"
         aria-orientation="vertical"
@@ -483,30 +484,39 @@ export function AiPanel({ width, onWidthChange, onOpenSettings }: { width: numbe
       <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
         {messages.length === 0 && <p className="text-sm text-muted-foreground">选中文档片段后点输入框，会附上位置标签。</p>}
-        {messages.map((message) => (
-          <div key={message.id} className="text-sm leading-relaxed">
-            {message.role === "user" ? (
-              <div className="rounded-md bg-muted/40 p-2">
-                {message.chip && <div className="mb-1 text-xs text-primary">{chipLabel(message.chip)}</div>}
-                <div className="whitespace-pre-wrap">{message.text}</div>
-              </div>
-            ) : (
-              <div>
-                {message.reasoning && (
-                  <button type="button" className="mb-1 text-xs text-muted-foreground" onClick={() => setOpenReasoning((current) => ({ ...current, [message.id]: !current[message.id] }))}>
-                    思考
-                  </button>
-                )}
-                {message.reasoning && openReasoning[message.id] && (
-                  <pre className="mb-2 whitespace-pre-wrap text-xs text-muted-foreground">{message.reasoning}</pre>
-                )}
-                {message.notes?.map((note) => <div key={note} className="text-xs text-muted-foreground">{note}</div>)}
-                <AssistantBody id={message.id} text={message.text} />
-                {message.error && <p className="mt-1 text-xs text-red-500">{message.error}</p>}
-              </div>
-            )}
-          </div>
-        ))}
+        {messages.map((message) => {
+          const reasoningActive = message.id === streamingAssistantId && !message.text
+          const showReasoning = reasoningOverrides[message.id] ?? reasoningActive
+          return (
+            <div key={message.id} className="text-sm leading-relaxed">
+              {message.role === "user" ? (
+                <div className="rounded-md bg-muted/40 p-2">
+                  {message.chip && <div className="mb-1 text-xs text-primary">{chipLabel(message.chip)}</div>}
+                  <div className="whitespace-pre-wrap">{message.text}</div>
+                </div>
+              ) : (
+                <div>
+                  {message.reasoning && (
+                    <button
+                      type="button"
+                      aria-expanded={showReasoning}
+                      className="mb-1 text-xs text-muted-foreground"
+                      onClick={() => setReasoningOverrides((current) => ({ ...current, [message.id]: !(current[message.id] ?? reasoningActive) }))}
+                    >
+                      思考
+                    </button>
+                  )}
+                  {message.reasoning && showReasoning && (
+                    <pre className="mb-2 whitespace-pre-wrap text-xs text-muted-foreground">{message.reasoning}</pre>
+                  )}
+                  {message.notes?.map((note) => <div key={note} className="text-xs text-muted-foreground">{note}</div>)}
+                  <AssistantBody id={message.id} text={message.text} />
+                  {message.error && <p className="mt-1 text-xs text-red-500">{message.error}</p>}
+                </div>
+              )}
+            </div>
+          )
+        })}
       </div>
       <div
         className="border-t border-border p-3"
