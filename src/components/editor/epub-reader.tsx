@@ -4,7 +4,6 @@ import { invoke } from "@tauri-apps/api/core"
 import { ChevronLeft, ChevronRight, ListTree, LoaderCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useEditorStore } from "@/lib/editor-store"
-import { validateEpubArchive } from "@/lib/epub-archive"
 import { openExternalTarget } from "@/lib/runtime"
 
 type ReaderStatus = "loading" | "ready" | "error"
@@ -90,6 +89,18 @@ function asArrayBuffer(data: ArrayBuffer | ArrayBufferView | number[]) {
 
 async function readEpubBytes(path: string) {
   return asArrayBuffer(await invoke<ArrayBuffer | ArrayBufferView | number[]>("read_epub_bytes", { path }))
+}
+
+function revokeReaderBlobUrls(book: Book) {
+  const archive = book.archive as unknown as { urlCache?: Record<string, string> } | undefined
+  const resources = book.resources as unknown as { replacementUrls?: Array<string | null | undefined> } | undefined
+  const urls = new Set<string>([
+    ...Object.values(archive?.urlCache ?? {}),
+    ...(resources?.replacementUrls ?? []).filter((url): url is string => typeof url === "string"),
+  ])
+  for (const url of urls) {
+    if (url.startsWith("blob:")) URL.revokeObjectURL(url)
+  }
 }
 
 function TableOfContents({
@@ -274,6 +285,7 @@ export function EpubReader() {
       if (book) {
         const active = book
         book = null
+        revokeReaderBlobUrls(active)
         try {
           active.destroy()
         } catch (error) {
@@ -298,12 +310,11 @@ export function EpubReader() {
 
     void (async () => {
       try {
-        const data = await readEpubBytes(filePath)
-        if (disposed) return
-        await validateEpubArchive(data)
+        let data: ArrayBuffer | null = await readEpubBytes(filePath)
         if (disposed) return
         book = ePub()
         await book.open(data, "binary")
+        data = null
         await book.opened
         if (disposed) return
 
@@ -454,9 +465,13 @@ export function EpubReader() {
         <div className="relative min-w-0 flex-1">
           <div ref={viewerRef} className="h-full w-full" aria-busy={status === "loading"} />
           {status === "loading" && (
-            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-background text-sm text-muted-foreground" role="status">
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-background px-6 text-center text-muted-foreground" role="status" aria-live="polite">
               <LoaderCircle className="h-5 w-5 animate-spin" />
-              正在打开 EPUB…
+              <p className="text-sm">正在打开 EPUB…</p>
+              <div className="h-1 w-48 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="正在打开 EPUB">
+                <div className="epub-loading-progress h-full rounded-full bg-primary" />
+              </div>
+              <p className="text-xs">文件较大时，解析可能需要一点时间</p>
             </div>
           )}
           {status === "error" && (

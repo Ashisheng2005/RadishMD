@@ -27,6 +27,8 @@ const RELATIVE_STORAGE_DIR: &str = "data";
 const SESSION_FILE_NAME: &str = "session.json";
 const SETTINGS_FILE_NAME: &str = "settings.json";
 const MAX_EPUB_BYTES: u64 = 200 * 1024 * 1024;
+const MAX_EPUB_ENTRIES: u16 = 5000;
+const MAX_EPUB_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct GitHubReleaseAsset {
@@ -234,6 +236,95 @@ fn read_file_snapshot(path: String) -> Result<FileSnapshot, String> {
     Ok(FileSnapshot { content, modified })
 }
 
+fn find_zip_eocd(bytes: &[u8]) -> Option<usize> {
+    let start = bytes.len().saturating_sub(22 + u16::MAX as usize);
+    for offset in (start..=bytes.len().checked_sub(22)?).rev() {
+        if bytes.get(offset..offset + 4) != Some(b"PK\x05\x06") {
+            continue;
+        }
+        let comment_len = u16::from_le_bytes([bytes[offset + 20], bytes[offset + 21]]) as usize;
+        if offset + 22 + comment_len == bytes.len() {
+            return Some(offset);
+        }
+    }
+    None
+}
+
+fn validate_epub_archive(bytes: &[u8]) -> Result<(), String> {
+    const INVALID: &str = "文件不是有效的 EPUB 压缩包，可能已损坏。";
+    let eocd = find_zip_eocd(bytes).ok_or_else(|| INVALID.to_string())?;
+    let u16_at = |offset: usize| -> Result<u16, String> {
+        bytes
+            .get(offset..offset + 2)
+            .map(|value| u16::from_le_bytes([value[0], value[1]]))
+            .ok_or_else(|| INVALID.to_string())
+    };
+    let u32_at = |offset: usize| -> Result<u32, String> {
+        bytes
+            .get(offset..offset + 4)
+            .map(|value| u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
+            .ok_or_else(|| INVALID.to_string())
+    };
+
+    if u16_at(eocd + 4)? != 0 || u16_at(eocd + 6)? != 0 {
+        return Err("不支持分卷 EPUB 压缩包".to_string());
+    }
+    let entries_on_disk = u16_at(eocd + 8)?;
+    let total_entries = u16_at(eocd + 10)?;
+    let directory_size = u32_at(eocd + 12)? as u64;
+    let directory_offset = u32_at(eocd + 16)? as u64;
+    if entries_on_disk != total_entries {
+        return Err(INVALID.to_string());
+    }
+    if total_entries > MAX_EPUB_ENTRIES {
+        return Err(format!("EPUB 内文件数量超过 {MAX_EPUB_ENTRIES} 个上限"));
+    }
+    if total_entries == u16::MAX
+        || directory_size == u32::MAX as u64
+        || directory_offset == u32::MAX as u64
+    {
+        return Err("EPUB 压缩结构过大或不受支持".to_string());
+    }
+    let directory_end = directory_offset
+        .checked_add(directory_size)
+        .filter(|end| *end <= eocd as u64)
+        .ok_or_else(|| INVALID.to_string())?;
+
+    let mut cursor = directory_offset as usize;
+    let mut total_bytes = 0u64;
+    for _ in 0..total_entries {
+        if u32_at(cursor)? != 0x0201_4b50 {
+            return Err(INVALID.to_string());
+        }
+        let flags = u16_at(cursor + 8)?;
+        if flags & 1 != 0 {
+            return Err("EPUB 包含加密内容，暂不支持".to_string());
+        }
+        let uncompressed_size = u32_at(cursor + 24)? as u64;
+        if uncompressed_size == u32::MAX as u64 {
+            return Err("EPUB 压缩结构过大或不受支持".to_string());
+        }
+        total_bytes += uncompressed_size;
+        if total_bytes > MAX_EPUB_UNCOMPRESSED_BYTES {
+            return Err(format!(
+                "EPUB 解压后内容超过 {} MB 上限",
+                MAX_EPUB_UNCOMPRESSED_BYTES / (1024 * 1024)
+            ));
+        }
+        let name_len = u16_at(cursor + 28)? as usize;
+        let extra_len = u16_at(cursor + 30)? as usize;
+        let comment_len = u16_at(cursor + 32)? as usize;
+        cursor = cursor
+            .checked_add(46 + name_len + extra_len + comment_len)
+            .filter(|next| *next <= directory_end as usize)
+            .ok_or_else(|| INVALID.to_string())?;
+    }
+    if cursor != directory_end as usize {
+        return Err(INVALID.to_string());
+    }
+    Ok(())
+}
+
 fn read_epub_file(path: &Path) -> Result<Vec<u8>, String> {
     if !path
         .extension()
@@ -249,7 +340,9 @@ fn read_epub_file(path: &Path) -> Result<Vec<u8>, String> {
     if metadata.len() > MAX_EPUB_BYTES {
         return Err("EPUB 文件超过 200 MB 上限".to_string());
     }
-    fs::read(path).map_err(|error| format!("读取 EPUB 失败: {error}"))
+    let bytes = fs::read(path).map_err(|error| format!("读取 EPUB 失败: {error}"))?;
+    validate_epub_archive(&bytes)?;
+    Ok(bytes)
 }
 
 #[tauri::command]
@@ -1238,6 +1331,60 @@ mod storage_tests {
         root
     }
 
+    fn stored_zip(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
+        let mut archive = Vec::new();
+        let mut directory = Vec::new();
+        for (name, data, uncompressed_size) in files {
+            let name = name.as_bytes();
+            let local_offset = archive.len() as u32;
+            archive.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            archive.extend_from_slice(&20u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(&0u32.to_le_bytes());
+            archive.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            archive.extend_from_slice(&uncompressed_size.to_le_bytes());
+            archive.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive.extend_from_slice(name);
+            archive.extend_from_slice(data);
+
+            directory.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            directory.extend_from_slice(&20u16.to_le_bytes());
+            directory.extend_from_slice(&20u16.to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u32.to_le_bytes());
+            directory.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            directory.extend_from_slice(&uncompressed_size.to_le_bytes());
+            directory.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes());
+            directory.extend_from_slice(&0u32.to_le_bytes());
+            directory.extend_from_slice(&local_offset.to_le_bytes());
+            directory.extend_from_slice(name);
+        }
+        let directory_offset = archive.len() as u32;
+        let directory_size = directory.len() as u32;
+        let count = files.len() as u16;
+        archive.extend_from_slice(&directory);
+        archive.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive.extend_from_slice(&count.to_le_bytes());
+        archive.extend_from_slice(&count.to_le_bytes());
+        archive.extend_from_slice(&directory_size.to_le_bytes());
+        archive.extend_from_slice(&directory_offset.to_le_bytes());
+        archive.extend_from_slice(&0u16.to_le_bytes());
+        archive
+    }
+
     #[test]
     fn keeps_using_app_data_once_it_has_storage_files() {
         let root = temp_root("existing-fallback");
@@ -1282,12 +1429,13 @@ mod storage_tests {
     fn reads_epub_bytes_and_rejects_other_files() {
         let root = temp_root("epub-bytes");
         let epub = root.join("book.EPUB");
-        fs::write(&epub, [0x50, 0x4b, 0x03, 0x04]).unwrap();
+        let archive = stored_zip(&[
+            ("mimetype", b"application/epub+zip", 20),
+            ("OEBPS/chapter.xhtml", b"<html/>", 7),
+        ]);
+        fs::write(&epub, &archive).unwrap();
 
-        assert_eq!(
-            read_epub_file(&epub).unwrap(),
-            vec![0x50, 0x4b, 0x03, 0x04]
-        );
+        assert_eq!(read_epub_file(&epub).unwrap(), archive);
         assert!(read_epub_file(&root.join("book.txt"))
             .unwrap_err()
             .contains("仅支持"));
@@ -1295,7 +1443,36 @@ mod storage_tests {
             .unwrap_err()
             .contains("读取 EPUB 失败"));
 
+        let corrupt = root.join("corrupt.epub");
+        fs::write(&corrupt, [0x50, 0x4b, 0x03, 0x04]).unwrap();
+        assert!(read_epub_file(&corrupt)
+            .unwrap_err()
+            .contains("不是有效的 EPUB 压缩包"));
+
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_epub_archive_bomb_metadata() {
+        let names: Vec<String> = (0..=MAX_EPUB_ENTRIES)
+            .map(|index| format!("chapter-{index}.xhtml"))
+            .collect();
+        let many_files: Vec<(&str, &[u8], u32)> = names
+            .iter()
+            .map(|name| (name.as_str(), &b""[..], 0))
+            .collect();
+        assert!(validate_epub_archive(&stored_zip(&many_files))
+            .unwrap_err()
+            .contains("5000 个上限"));
+
+        let oversized = stored_zip(&[(
+            "chapters/all.xhtml",
+            b"",
+            (MAX_EPUB_UNCOMPRESSED_BYTES + 1) as u32,
+        )]);
+        assert!(validate_epub_archive(&oversized)
+            .unwrap_err()
+            .contains("512 MB 上限"));
     }
 
     #[test]

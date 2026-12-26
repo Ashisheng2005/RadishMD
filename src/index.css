@@ -160,6 +160,29 @@
   outline: none;
 }
 
+@keyframes radish-epub-loading {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(340%);
+  }
+}
+
+.epub-loading-progress {
+  width: 32%;
+  animation: radish-epub-loading 1.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .epub-loading-progress {
+    width: 100%;
+    animation: none;
+    opacity: 0.55;
+  }
+}
+
 /* Selection styles */
 ::selection {
   background-color: oklch(0.65 0.15 250 / 0.3);
