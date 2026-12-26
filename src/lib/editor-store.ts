@@ -1923,17 +1923,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
       if (readerType) {
         content = convertFileSrc(normalizedFilePath)
-        set({
-          contentType: readerType,
-          splitViewMode: readerType === "pdf" ? "render" : get().splitViewMode,
-          isSidebarOpen: false,
-          isOutlineOpen: false,
-        })
       } else {
         const snapshot = await readFileSnapshot(normalizedFilePath)
         content = snapshot.content
         sourceModified = snapshot.modified
-        set({ contentType: "markdown" })
       }
 
       const newFile: FileNode = {
@@ -1961,6 +1954,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
           activeFileId: newFile.id,
           openFileIds: appendOpenFileId(get().openFileIds, newFile.id),
           content,
+          contentType: readerType ?? "markdown",
+          ...(readerType
+            ? {
+              splitViewMode: readerType === "pdf" ? "render" : get().splitViewMode,
+              isSidebarOpen: false,
+              isOutlineOpen: false,
+            }
+            : {}),
         })
         get().updateCounts(readerType ? "" : content)
       }

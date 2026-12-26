@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { ChevronLeft, ChevronRight, ListTree, LoaderCircle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useEditorStore } from "@/lib/editor-store"
+import { validateEpubArchive } from "@/lib/epub-archive"
 import { openExternalTarget } from "@/lib/runtime"
 
 type ReaderStatus = "loading" | "ready" | "error"
@@ -248,6 +249,8 @@ export function EpubReader() {
     void (async () => {
       try {
         const data = await readEpubBytes(filePath)
+        if (disposed) return
+        await validateEpubArchive(data)
         if (disposed) return
         book = ePub()
         await book.open(data, "binary")
